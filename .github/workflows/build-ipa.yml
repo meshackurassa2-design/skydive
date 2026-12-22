@@ -1,0 +1,61 @@
+name: Build Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare build tools
+        run: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build unsigned IPA
+        run: bash Scripts/build-macos.sh
+
+      - name: Prepare IPA filename
+        if: always() && !cancelled()
+        run: |
+          if [ -f .build/cell-use-demo-unsigned.ipa ]; then
+            cp .build/cell-use-demo-unsigned.ipa .build/Skydive-unsigned.ipa
+          fi
+
+      - name: Upload unsigned IPA artifact
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Skydive-unsigned-ipa
+          path: .build/Skydive-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish unsigned IPA to GitHub Release
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f .build/Skydive-unsigned.ipa ]; then
+            echo "IPA not found, skipping release."
+            exit 1
+          fi
+          TAG="latest-unsigned"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" .build/Skydive-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" .build/Skydive-unsigned.ipa \
+              --title "Skydive Unsigned IPA (Latest)" \
+              --notes "Unsigned iOS IPA built from Skydive (CellUseDemo) for sideloading. Built via GitHub Actions on Xcode 27."
+          fi
