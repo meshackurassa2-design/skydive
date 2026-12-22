@@ -216,6 +216,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private weak var usageAccount: GlideAccount?
     @ObservationIgnored private var localMode = false
     @ObservationIgnored private var voiceListener: OfflineVoiceListener?
+    @ObservationIgnored private let replySpeaker = ReplySpeaker()
     @ObservationIgnored private var actionWorker: Task<Void,Never>?
     private var armed = false
     var streaming: Bool { connected && armed }
@@ -383,6 +384,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     func pause() {
         guard streaming else { return }
         actionWorker?.cancel(); actionWorker = nil
+        replySpeaker.stop()
         voiceListener?.stop()
         launcher.cancelLaunch()
         transition = UUID()
@@ -423,6 +425,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     func stop(_ reason: String = "Session ended.", _ end: GlideReport.End = .stopped) {
         guard active else { return }
         actionWorker?.cancel(); actionWorker = nil
+        replySpeaker.stop()
         voiceListener?.stop(); voiceListener = nil
         localMode = false
         launcher.cancelLaunch()
@@ -564,6 +567,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         display(noteItem, arrival: now)
         if kind != .progress {
             ReplyInbox.shared.receive(SavedReply(id: UUID(), date: Date(), note: noteItem))
+        }
+        if kind != .progress, let listener = voiceListener, ReplySpeaker.enabled {
+            // Mute the mic while speaking so Skydive doesn't hear its own voice.
+            listener.setMuted(true)
+            replySpeaker.speak(noteItem.text) { [weak listener] in
+                listener?.setMuted(false)
+            }
         }
     }
 

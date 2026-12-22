@@ -352,6 +352,7 @@ private struct SkydiveSettings: View {
     @AppStorage("skydive.shareConsent.v2") private var consent = false
     @AppStorage("launch.disabled") private var launchDisabled = false
     @AppStorage("launch.alarmRoutine") private var alarmRoutine = false
+    @AppStorage("skydive.speakReplies") private var speakReplies = true
     @State private var checkingPhone = false
     @State private var screenCheck = ""
     @State private var confirmSignOut = false
@@ -520,6 +521,12 @@ private struct SkydiveSettings: View {
                                 Text("2. Swipe to Shortcut, then tap Choose a Shortcut.")
                                 Text("3. Search for Start Skydive and select it.")
                             }
+                            Section("No Action Button? Use Back Tap") {
+                                Text("1. Open iPhone Settings → Accessibility → Touch → Back Tap.")
+                                Text("2. Choose Double Tap (or Triple Tap).")
+                                Text("3. Scroll to Shortcuts and select Start Skydive.")
+                                Text("Now tap the back of your iPhone twice to start Skydive.")
+                            }
                             Section {
                                 Text("Press and hold the Action Button to open Skydive. Unlock your iPhone if asked.")
                                 Text("Once set up, this starts live voice control using your selected AI Engine.")
@@ -536,6 +543,7 @@ private struct SkydiveSettings: View {
                     }
                 }
                 Section {
+                    Toggle("Speak replies out loud",isOn:$speakReplies)
                     Toggle("Open apps directly",isOn:Binding(get:{ !launchDisabled },set:{ launchDisabled = !$0 }))
                     if !launchDisabled { Toggle("Use my alarm shortcut",isOn:$alarmRoutine) }
                 } footer: {

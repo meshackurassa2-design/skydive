@@ -85,6 +85,7 @@ private func startRecognitionNonisolated(
     private var latestTranscript = ""
     private var consumedPrefixCount = 0
     private var running = false
+    private var muted = false
     private var preferOfflineOnly = true
     /// Bumped every recognition cycle so late callbacks from a cancelled task are ignored.
     private var cycleID = 0
@@ -164,8 +165,29 @@ private func startRecognitionNonisolated(
         }
     }
 
+    /// Pauses recognition (e.g. while Skydive is speaking) without stopping the mic engine.
+    func setMuted(_ value: Bool) {
+        guard value != muted else { return }
+        muted = value
+        if value {
+            cycleID += 1
+            silenceTimer?.cancel()
+            restartTimer?.cancel()
+            bridge?.setRequest(nil)
+            currentRequest?.endAudio()
+            currentRequest = nil
+            recognitionTask?.cancel()
+            recognitionTask = nil
+            latestTranscript = ""
+            consumedPrefixCount = 0
+        } else {
+            beginRecognitionCycle()
+        }
+    }
+
     func stop() {
         running = false
+        muted = false
         cycleID += 1
         silenceTimer?.cancel()
         silenceTimer = nil
@@ -188,7 +210,7 @@ private func startRecognitionNonisolated(
     }
 
     private func beginRecognitionCycle() {
-        guard running, let recognizer else { return }
+        guard running, !muted, let recognizer else { return }
         cycleID += 1
         let myCycle = cycleID
         silenceTimer?.cancel()
