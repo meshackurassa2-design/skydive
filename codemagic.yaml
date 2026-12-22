@@ -25,3 +25,147 @@ workflows:
           cp .build/cell-use-demo-unsigned.ipa .build/Skydive-unsigned.ipa
     artifacts:
       - .build/Skydive-unsigned.ipa
+
+  signed-ipa:
+    name: Build Skydive Signed IPA (Ad Hoc - 1 Year)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      groups:
+        - skydive_signing
+    scripts:
+      - name: Install build tools
+        script: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
+          xcodebuild -version
+      - name: Bootstrap and generate Xcode project
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          : "${SKYDIVE_BUNDLE_ID:?Missing SKYDIVE_BUNDLE_ID in skydive_signing group}"
+          : "${SKYDIVE_TEAM_ID:?Missing SKYDIVE_TEAM_ID in skydive_signing group}"
+          cat > Config/Local.xcconfig <<EOF
+          PROBE_BUNDLE_ID = ${SKYDIVE_BUNDLE_ID}
+          PROBE_TEAM = ${SKYDIVE_TEAM_ID}
+          EOF
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          bundle_id = os.environ["SKYDIVE_BUNDLE_ID"].strip()
+          team_id = os.environ["SKYDIVE_TEAM_ID"].strip()
+          p = Path("project.yml")
+          text = p.read_text()
+          text = text.replace("$(PROBE_BUNDLE_ID)", bundle_id).replace("$(PROBE_TEAM)", team_id)
+          p.write_text(text)
+          PY
+          python3 Scripts/test-bootstrap.py
+          python3 Scripts/bootstrap.py
+          export RUSTUP_TOOLCHAIN=1.95.0
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
+          bash Scripts/build-glide-pairing.sh
+          xcodegen generate --spec project.yml
+          xcodebuild -resolvePackageDependencies -project CellUseDemo.xcodeproj -scheme CellUseDemo
+      - name: Set up Ad Hoc code signing for app and extensions
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files "$SKYDIVE_BUNDLE_ID" --type IOS_APP_ADHOC --create
+          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.tunnel" --type IOS_APP_ADHOC --create
+          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.activity" --type IOS_APP_ADHOC --create
+          keychain add-certificates
+          xcode-project use-profiles --project CellUseDemo.xcodeproj
+      - name: Build signed Ad Hoc IPA
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p .build
+          xcode-project build-ipa \
+            --project CellUseDemo.xcodeproj \
+            --scheme CellUseDemo \
+            --archive-flags="-skipMacroValidation"
+          ipa_path="$(ls build/ios/ipa/*.ipa | head -n 1)"
+          cp "$ipa_path" .build/Skydive-signed.ipa
+    artifacts:
+      - .build/Skydive-signed.ipa
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+
+  testflight:
+    name: Build & Upload Skydive to Internal TestFlight
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      groups:
+        - skydive_signing
+    scripts:
+      - name: Install build tools
+        script: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
+          xcodebuild -version
+      - name: Bootstrap and generate Xcode project
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          : "${SKYDIVE_BUNDLE_ID:?Missing SKYDIVE_BUNDLE_ID in skydive_signing group}"
+          : "${SKYDIVE_TEAM_ID:?Missing SKYDIVE_TEAM_ID in skydive_signing group}"
+          BUILD_NUM=$((76 + ${PROJECT_BUILD_NUMBER:-1}))
+          echo "Using CFBundleVersion=${BUILD_NUM}"
+          cat > Config/Local.xcconfig <<EOF
+          PROBE_BUNDLE_ID = ${SKYDIVE_BUNDLE_ID}
+          PROBE_TEAM = ${SKYDIVE_TEAM_ID}
+          EOF
+          python3 - "$BUILD_NUM" <<'PY'
+          import os, plistlib, sys
+          from pathlib import Path
+          build_num = sys.argv[1]
+          bundle_id = os.environ["SKYDIVE_BUNDLE_ID"].strip()
+          team_id = os.environ["SKYDIVE_TEAM_ID"].strip()
+          p = Path("project.yml")
+          p.write_text(p.read_text().replace("$(PROBE_BUNDLE_ID)", bundle_id).replace("$(PROBE_TEAM)", team_id))
+          for plist_path in ["Config/Info.plist", "Templates/EmbeddedTunnel/Info.plist", "Config/Activity.plist"]:
+              fp = Path(plist_path)
+              data = plistlib.loads(fp.read_bytes())
+              data["CFBundleVersion"] = build_num
+              fp.write_bytes(plistlib.dumps(data))
+          PY
+          python3 Scripts/test-bootstrap.py
+          python3 Scripts/bootstrap.py
+          export RUSTUP_TOOLCHAIN=1.95.0
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
+          bash Scripts/build-glide-pairing.sh
+          xcodegen generate --spec project.yml
+          xcodebuild -resolvePackageDependencies -project CellUseDemo.xcodeproj -scheme CellUseDemo
+      - name: Set up App Store / TestFlight code signing
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files "$SKYDIVE_BUNDLE_ID" --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.tunnel" --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.activity" --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles --project CellUseDemo.xcodeproj
+      - name: Build and upload IPA to Internal TestFlight
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p .build
+          xcode-project build-ipa \
+            --project CellUseDemo.xcodeproj \
+            --scheme CellUseDemo \
+            --archive-flags="-skipMacroValidation"
+          ipa_path="$(ls build/ios/ipa/*.ipa | head -n 1)"
+          cp "$ipa_path" .build/Skydive-testflight.ipa
+          app-store-connect publish --path "$ipa_path"
+    artifacts:
+      - .build/Skydive-testflight.ipa
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+
