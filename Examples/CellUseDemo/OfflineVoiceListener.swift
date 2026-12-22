@@ -86,6 +86,11 @@ private func startRecognitionNonisolated(
     private var consumedPrefixCount = 0
     private var running = false
     private var preferOfflineOnly = true
+    /// Bumped every recognition cycle so late callbacks from a cancelled task are ignored.
+    private var cycleID = 0
+    private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var healthTimer: Task<Void, Never>?
+    private var inputFormat: AVAudioFormat?
     var onUtterance: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
@@ -115,6 +120,7 @@ private func startRecognitionNonisolated(
 
         let tapBridge = AudioTapBridge(meterAudio: meterAudio)
         bridge = tapBridge
+        inputFormat = format
         inputNode.removeTap(onBus: 0)
         installMeterTapNonisolated(on: inputNode, format: format, bridge: tapBridge)
 
@@ -122,15 +128,54 @@ private func startRecognitionNonisolated(
         try engine.start()
         running = true
         beginRecognitionCycle()
+        startHealthCheck()
+    }
+
+    /// iOS can silently stop the audio engine (app switch, route change, Siri, calls).
+    /// Restart it so the listener never gets stuck on "Listening".
+    private func startHealthCheck() {
+        healthTimer?.cancel()
+        healthTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard let self, self.running else { return }
+                if !self.engine.isRunning {
+                    self.restartEngine()
+                }
+            }
+        }
+    }
+
+    private func restartEngine() {
+        guard running, let tapBridge = bridge else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let inputNode = engine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return }
+        inputNode.removeTap(onBus: 0)
+        installMeterTapNonisolated(on: inputNode, format: format, bridge: tapBridge)
+        inputFormat = format
+        engine.prepare()
+        do {
+            try engine.start()
+            beginRecognitionCycle()
+        } catch {
+            onError?("Microphone restart failed: \(error.localizedDescription)")
+        }
     }
 
     func stop() {
         running = false
+        cycleID += 1
         silenceTimer?.cancel()
         silenceTimer = nil
         restartTimer?.cancel()
         restartTimer = nil
+        healthTimer?.cancel()
+        healthTimer = nil
         bridge?.setRequest(nil)
+        currentRequest?.endAudio()
+        currentRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
         if engine.isRunning {
@@ -144,9 +189,15 @@ private func startRecognitionNonisolated(
 
     private func beginRecognitionCycle() {
         guard running, let recognizer else { return }
+        cycleID += 1
+        let myCycle = cycleID
         silenceTimer?.cancel()
         restartTimer?.cancel()
+        // Detach the old request first so its cancellation callback can't restart us again.
+        bridge?.setRequest(nil)
+        currentRequest?.endAudio()
         recognitionTask?.cancel()
+        recognitionTask = nil
         latestTranscript = ""
         consumedPrefixCount = 0
 
@@ -158,12 +209,13 @@ private func startRecognitionNonisolated(
             req.requiresOnDeviceRecognition = false
         }
 
+        currentRequest = req
         bridge?.setRequest(req)
 
         // Apple Speech sessions cap around ~60s; rotate cleanly when idle so continuous sessions last indefinitely.
         restartTimer = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(52)) } catch { return }
-            guard let self, self.running else { return }
+            guard let self, self.running, self.cycleID == myCycle else { return }
             if self.latestTranscript.count <= self.consumedPrefixCount {
                 self.beginRecognitionCycle()
             }
@@ -171,14 +223,15 @@ private func startRecognitionNonisolated(
 
         recognitionTask = startRecognitionNonisolated(recognizer, request: req) { [weak self] text, isFinal, hasError in
             Task { @MainActor [weak self] in
-                guard let self, self.running else { return }
+                // Ignore callbacks from older (cancelled) recognition tasks.
+                guard let self, self.running, self.cycleID == myCycle else { return }
                 if let text {
                     self.handlePartial(text, isFinal: isFinal)
                 }
                 if isFinal || hasError {
                     self.flushCurrentSegment()
-                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-                    if self.running { self.beginRecognitionCycle() }
+                    do { try await Task.sleep(for: .milliseconds(hasError ? 400 : 120)) } catch { return }
+                    if self.running, self.cycleID == myCycle { self.beginRecognitionCycle() }
                 }
             }
         }
@@ -192,10 +245,13 @@ private func startRecognitionNonisolated(
             flushCurrentSegment()
             return
         }
+        let myCycle = cycleID
         silenceTimer = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
-            guard let self, self.running else { return }
+            guard let self, self.running, self.cycleID == myCycle else { return }
             self.flushCurrentSegment()
+            // Start a clean recognizer for the next command so old text never piles up.
+            self.beginRecognitionCycle()
         }
     }
 
