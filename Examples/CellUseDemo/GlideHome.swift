@@ -353,6 +353,8 @@ private struct SkydiveSettings: View {
     @AppStorage("launch.disabled") private var launchDisabled = false
     @AppStorage("launch.alarmRoutine") private var alarmRoutine = false
     @AppStorage("skydive.speakReplies") private var speakReplies = true
+    @AppStorage(WakeWord.alwaysKey) private var requireWakeWord = false
+    @AppStorage(ReplySpeaker.voiceKey) private var voiceID = ""
     @State private var checkingPhone = false
     @State private var screenCheck = ""
     @State private var confirmSignOut = false
@@ -544,10 +546,18 @@ private struct SkydiveSettings: View {
                 }
                 Section {
                     Toggle("Speak replies out loud",isOn:$speakReplies)
+                    if speakReplies {
+                        NavigationLink { VoicePicker() } label: {
+                            LabeledContent("Voice", value: ReplySpeaker.selectedVoice?.name ?? "Default")
+                        }
+                    }
+                    Toggle("Always require “Skydive” first",isOn:$requireWakeWord)
                     Toggle("Open apps directly",isOn:Binding(get:{ !launchDisabled },set:{ launchDisabled = !$0 }))
                     if !launchDisabled { Toggle("Use my alarm shortcut",isOn:$alarmRoutine) }
                 } footer: {
-                    if alarmRoutine && !launchDisabled {
+                    if requireWakeWord {
+                        Text("Start every command with “Skydive”, e.g. “Skydive, open WhatsApp”. Other speech is ignored.")
+                    } else if alarmRoutine && !launchDisabled {
                         Text("Say “Run my alarm shortcut” to run your saved Skydive Alarms shortcut once per session. Only enable this if you trust its actions.")
                     } else if !launchDisabled {
                         Text("26 built-in and popular apps (Settings, Spotify, WhatsApp, Safari, YouTube, Calculator, Clock, Maps, Notes and more) open directly without Search.")

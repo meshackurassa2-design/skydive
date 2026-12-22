@@ -536,7 +536,15 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         let listener = OfflineVoiceListener()
         listener.onUtterance = { [weak self, weak model] spoken in
             guard let self, let model else { return }
-            self.handleLocalUtterance(spoken, model: model)
+            switch WakeWord.filter(spoken) {
+            case .command(let command):
+                self.handleLocalUtterance(command, model: model)
+            case .armed:
+                self.publishReply("Yes?", kind: .reply)
+            case .ignored:
+                // Probably a video, music or someone else talking — not a command.
+                break
+            }
         }
         voiceListener = listener
         activity.setBackgrounded(leftApp)

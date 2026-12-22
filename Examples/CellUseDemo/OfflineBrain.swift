@@ -483,7 +483,8 @@ enum BrainInference {
         apiKey: String,
         localModelPath: String?
     ) async throws -> (step: PlannedStep?, isDone: Bool) {
-        let mapText = ScreenOCRScanner.formatPromptMap(elements)
+        // The small offline model has a limited context window; keep the screen map compact.
+        let mapText = ScreenOCRScanner.formatPromptMap(mode == .offline ? Array(elements.prefix(28)) : elements)
         let userText = """
         User request: \(goal)
         Previous steps (\(history.count)): \(history.isEmpty ? "none" : history.joined(separator: " -> "))

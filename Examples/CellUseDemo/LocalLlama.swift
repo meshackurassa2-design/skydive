@@ -6,12 +6,14 @@ enum LocalLlamaError: LocalizedError {
     case modelNotDownloaded
     case loadFailed
     case decodeFailed
+    case promptTooLong
 
     var errorDescription: String? {
         switch self {
         case .modelNotDownloaded: "Download the Offline AI Brain in Settings first."
         case .loadFailed: "Could not load the offline AI model into memory."
         case .decodeFailed: "Offline AI inference was interrupted."
+        case .promptTooLong: "This screen has too much text for the offline AI. Try a shorter command."
         }
     }
 }
@@ -40,7 +42,7 @@ private final class LlamaBox: @unchecked Sendable {
 
         let threads = Int32(max(2, min(4, ProcessInfo.processInfo.processorCount - 2)))
         var cparams = llama_context_default_params()
-        cparams.n_ctx = 1536
+        cparams.n_ctx = 2048
         cparams.n_batch = 512
         cparams.n_threads = threads
         cparams.n_threads_batch = threads
@@ -90,25 +92,32 @@ private final class LlamaBox: @unchecked Sendable {
 
         let prompt = "<|im_start|>system\n\(system)<|im_end|>\n<|im_start|>user\n\(user)<|im_end|>\n<|im_start|>assistant\n{"
         let tokens = Self.tokenize(vocab: vocab, text: prompt, addBos: false)
-        guard !tokens.isEmpty, tokens.count < 1400 else {
-            throw LocalLlamaError.decodeFailed
+        guard !tokens.isEmpty, tokens.count < 1900 else {
+            throw LocalLlamaError.promptTooLong
         }
 
         if let mem = llama_get_memory(context) {
             llama_memory_clear(mem, true)
         }
-        llama_batch_ext_clear(batch)
-
-        for (index, tok) in tokens.enumerated() {
-            let idx = llama_batch_ext_add_token(batch, 0, tok)
-            if idx < 0 { throw LocalLlamaError.decodeFailed }
-            var pos = Int32(index)
-            llama_batch_ext_set_pos(batch, idx, &pos)
-            llama_batch_ext_set_output_logits(batch, idx, index == tokens.count - 1)
-        }
-
-        guard llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) == 0 else {
-            throw LocalLlamaError.decodeFailed
+        // Feed the prompt in small chunks: a single batch larger than n_batch makes
+        // llama_process fail ("Offline AI inference was interrupted").
+        let chunkSize = 256
+        var start = 0
+        while start < tokens.count {
+            if Task.isCancelled { throw CancellationError() }
+            let end = min(start + chunkSize, tokens.count)
+            llama_batch_ext_clear(batch)
+            for index in start..<end {
+                let idx = llama_batch_ext_add_token(batch, 0, tokens[index])
+                if idx < 0 { throw LocalLlamaError.decodeFailed }
+                var pos = Int32(index)
+                llama_batch_ext_set_pos(batch, idx, &pos)
+                llama_batch_ext_set_output_logits(batch, idx, index == tokens.count - 1)
+            }
+            guard llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch) == 0 else {
+                throw LocalLlamaError.decodeFailed
+            }
+            start = end
         }
 
         var output = "{"

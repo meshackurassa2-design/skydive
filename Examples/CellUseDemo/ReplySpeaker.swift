@@ -17,6 +17,42 @@ import Foundation
         UserDefaults.standard.object(forKey: "skydive.speakReplies") as? Bool ?? true
     }
 
+    static let voiceKey = "skydive.voiceID"
+
+    static var defaultVoice: AVSpeechSynthesisVoice? {
+        AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
+            ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+
+    static var selectedVoice: AVSpeechSynthesisVoice? {
+        if let id = UserDefaults.standard.string(forKey: voiceKey),
+           let voice = AVSpeechSynthesisVoice(identifier: id) {
+            return voice
+        }
+        return defaultVoice
+    }
+
+    /// English + device-language voices, best quality first. Novelty voices are hidden.
+    static func availableVoices() -> [AVSpeechSynthesisVoice] {
+        let lang = String(AVSpeechSynthesisVoice.currentLanguageCode().prefix(2))
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("en") || $0.language.hasPrefix(lang) }
+            .filter { !$0.voiceTraits.contains(.isNoveltyVoice) }
+            .sorted { a, b in
+                if a.quality.rawValue != b.quality.rawValue { return a.quality.rawValue > b.quality.rawValue }
+                if a.name != b.name { return a.name < b.name }
+                return a.language < b.language
+            }
+    }
+
+    static func qualityLabel(_ voice: AVSpeechSynthesisVoice) -> String {
+        switch voice.quality {
+        case .premium: "Premium"
+        case .enhanced: "Enhanced"
+        default: "Standard"
+        }
+    }
+
     func speak(_ raw: String, onDone: @escaping () -> Void) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { onDone(); return }
@@ -28,8 +64,7 @@ import Foundation
         previous?()
 
         let utterance = AVSpeechUtterance(string: String(text.prefix(400)))
-        utterance.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
-            ?? AVSpeechSynthesisVoice(language: "en-US")
+        utterance.voice = Self.selectedVoice
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05
         currentID = ObjectIdentifier(utterance)
         self.onDone = onDone
@@ -64,3 +99,4 @@ extension ReplySpeaker: AVSpeechSynthesizerDelegate {
         Task { @MainActor in self.finished(id) }
     }
 }
+
