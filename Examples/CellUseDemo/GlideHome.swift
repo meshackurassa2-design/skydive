@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import SafariServices
 import UniformTypeIdentifiers
 
@@ -417,24 +418,60 @@ private struct SkydiveSettings: View {
                             Text(offlineStore.errorMessage).font(.caption).foregroundStyle(.red)
                         }
                     case .groq:
-                        SecureField("Groq API Key (gsk_...)", text: $engine.groqKey)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        HStack {
+                            SecureField("Groq API Key (gsk_...)", text: $engine.groqKey)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            Button("Paste") {
+                                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                    engine.groqKey = clip
+                                }
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                        }
+                        if !engine.groqKey.isEmpty {
+                            Label("Key saved in Keychain", systemImage: "checkmark.seal.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        }
                         if let url = engine.mode.keySignupURL {
                             Link(destination: url) {
                                 Label("Get Free Groq Key (console.groq.com)", systemImage: "key.fill")
                             }
                         }
                     case .grok:
-                        SecureField("xAI Grok API Key (xai-...)", text: $engine.grokKey)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        HStack {
+                            SecureField("xAI Grok API Key (xai-...)", text: $engine.grokKey)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            Button("Paste") {
+                                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                    engine.grokKey = clip
+                                }
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                        }
+                        if !engine.grokKey.isEmpty {
+                            Label("Key saved in Keychain", systemImage: "checkmark.seal.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        }
                         if let url = engine.mode.keySignupURL {
                             Link(destination: url) {
                                 Label("Get xAI Grok Key (console.x.ai)", systemImage: "key.fill")
                             }
                         }
                     case .openrouter:
-                        SecureField("OpenRouter API Key (sk-or-...)", text: $engine.openrouterKey)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        HStack {
+                            SecureField("OpenRouter API Key (sk-or-...)", text: $engine.openrouterKey)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            Button("Paste") {
+                                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                    engine.openrouterKey = clip
+                                }
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                        }
+                        if !engine.openrouterKey.isEmpty {
+                            Label("Key saved in Keychain", systemImage: "checkmark.seal.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        }
                         if let url = engine.mode.keySignupURL {
                             Link(destination: url) {
                                 Label("Get Free OpenRouter Key", systemImage: "key.fill")

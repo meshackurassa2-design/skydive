@@ -125,7 +125,7 @@ private final class LlamaBox: @unchecked Sendable {
 
             let piece = Self.tokenToPiece(vocab: vocab, token: nextToken)
             pendingUTF8.append(contentsOf: piece)
-            if let str = String(validatingUTF8: pendingUTF8 + [0]) {
+            if let str = String(validating: pendingUTF8.map { UInt8(bitPattern: $0) }, as: UTF8.self) {
                 pendingUTF8.removeAll()
                 for ch in str {
                     output.append(ch)
@@ -208,8 +208,8 @@ actor LocalLlamaActor {
 
 @MainActor @Observable final class OfflineModelStore: NSObject {
     static let shared = OfflineModelStore()
-    static let modelFilename = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
-    static let downloadURL = URL(string: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf")!
+    nonisolated static let modelFilename = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    nonisolated static let downloadURL = URL(string: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf")!
 
     private(set) var isDownloaded = false
     private(set) var isDownloading = false
@@ -343,3 +343,4 @@ extension OfflineModelStore: URLSessionDownloadDelegate {
         }
     }
 }
+

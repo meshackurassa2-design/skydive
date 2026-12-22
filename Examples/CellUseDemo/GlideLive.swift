@@ -559,7 +559,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     }
 
     private func publishReply(_ text: String, kind: SessionNote.Kind = .reply) {
-        let noteItem = SessionNote(kind, text)
+        guard let noteItem = SessionNote(kind, text) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         display(noteItem, arrival: now)
         if kind != .progress {
