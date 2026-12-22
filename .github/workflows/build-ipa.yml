@@ -9,14 +9,6 @@ permissions:
   contents: write
 
 jobs:
-  macos-check:
-    runs-on: macos-26
-    steps:
-      - name: Check macOS runner availability
-        run: |
-          sw_vers
-          xcodebuild -version
-
   build-ipa:
     runs-on: xcode-27
     steps:

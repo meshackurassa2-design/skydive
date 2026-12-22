@@ -1,0 +1,27 @@
+workflows:
+  unsigned-ipa:
+    name: Build Skydive Unsigned IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install build tools
+        script: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+          fi
+          xcodebuild -version
+      - name: Build unsigned IPA
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bash Scripts/build-macos.sh || true
+          if [ ! -f .build/cell-use-demo-unsigned.ipa ]; then
+            echo "Unsigned IPA was not created."
+            exit 1
+          fi
+          cp .build/cell-use-demo-unsigned.ipa .build/Skydive-unsigned.ipa
+    artifacts:
+      - .build/Skydive-unsigned.ipa
