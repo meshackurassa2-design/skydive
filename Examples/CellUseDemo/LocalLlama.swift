@@ -206,10 +206,14 @@ actor LocalLlamaActor {
     }
 }
 
+/// Downloads the offline Qwen model with a *background* URLSession, so iOS keeps
+/// downloading while Skydive is in the background, the screen is locked, or the
+/// app was swiped away. Interrupted downloads resume from where they stopped.
 @MainActor @Observable final class OfflineModelStore: NSObject {
     static let shared = OfflineModelStore()
     nonisolated static let modelFilename = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
     nonisolated static let downloadURL = URL(string: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf")!
+    nonisolated static let sessionIdentifier = "com.personal.vh8xa7.app.offline-model"
 
     private(set) var isDownloaded = false
     private(set) var isDownloading = false
@@ -220,27 +224,72 @@ actor LocalLlamaActor {
 
     @ObservationIgnored private var downloadTask: URLSessionDownloadTask?
     @ObservationIgnored private var session: URLSession?
+    /// Handed to us by iOS when it relaunches the app to deliver background download events.
+    @ObservationIgnored var backgroundCompletionHandler: (() -> Void)?
 
-    var modelURL: URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? URL.documentsDirectory
+    nonisolated static func modelsDirectory() -> URL {
+        let fm = FileManager.default
+        let base = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true)) ?? URL.documentsDirectory
         var dir = base.appending(path: "SkydiveModels", directoryHint: .isDirectory)
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? dir.setResourceValues(values)
         }
-        return dir.appending(path: Self.modelFilename)
+        return dir
+    }
+
+    nonisolated static var resumeDataURL: URL {
+        modelsDirectory().appending(path: "model.resume")
+    }
+
+    var modelURL: URL {
+        Self.modelsDirectory().appending(path: Self.modelFilename)
+    }
+
+    var canResume: Bool {
+        FileManager.default.fileExists(atPath: Self.resumeDataURL.path)
     }
 
     override init() {
         super.init()
         refreshState()
+        reattach()
+    }
+
+    private func ensureSession() -> URLSession {
+        if let session { return session }
+        let config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+        config.isDiscretionary = false
+        config.sessionSendsLaunchEvents = true
+        config.allowsCellularAccess = true
+        config.allowsExpensiveNetworkAccess = true
+        config.allowsConstrainedNetworkAccess = true
+        let s = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        session = s
+        return s
+    }
+
+    /// Reconnects to a download that kept running while the app was closed.
+    func reattach() {
+        let s = ensureSession()
+        Task {
+            let tasks = await s.allTasks
+            let active = tasks.compactMap { $0 as? URLSessionDownloadTask }
+                .first { $0.state == .running || $0.state == .suspended }
+            guard let active else { return }
+            downloadTask = active
+            isDownloading = true
+            let expected = active.countOfBytesExpectedToReceive
+            let received = active.countOfBytesReceived
+            if expected > 0 {
+                totalMB = Double(expected) / (1024 * 1024)
+                downloadedMB = Double(received) / (1024 * 1024)
+                progress = min(1, max(0, Double(received) / Double(expected)))
+            }
+        }
     }
 
     func refreshState() {
@@ -255,16 +304,20 @@ actor LocalLlamaActor {
     }
 
     func startDownload() {
-        guard !isDownloading else { return }
+        guard !isDownloading, !isDownloaded else { return }
         errorMessage = ""
         isDownloading = true
-        progress = 0
-        downloadedMB = 0
-        let config = URLSessionConfiguration.default
-        config.waitsForConnectivity = true
-        let s = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        session = s
-        let task = s.downloadTask(with: Self.downloadURL)
+        let s = ensureSession()
+        let task: URLSessionDownloadTask
+        if let data = try? Data(contentsOf: Self.resumeDataURL), !data.isEmpty {
+            task = s.downloadTask(withResumeData: data)
+        } else {
+            progress = 0
+            downloadedMB = 0
+            task = s.downloadTask(with: Self.downloadURL)
+        }
+        try? FileManager.default.removeItem(at: Self.resumeDataURL)
+        task.countOfBytesClientExpectsToReceive = 500_000_000
         downloadTask = task
         task.resume()
     }
@@ -272,10 +325,10 @@ actor LocalLlamaActor {
     func cancelDownload() {
         downloadTask?.cancel()
         downloadTask = nil
-        session?.invalidateAndCancel()
-        session = nil
+        try? FileManager.default.removeItem(at: Self.resumeDataURL)
         isDownloading = false
         progress = 0
+        downloadedMB = 0
     }
 
     func deleteModel() {
@@ -294,6 +347,7 @@ extension OfflineModelStore: URLSessionDownloadDelegate {
         let expectedMB = totalBytesExpectedToWrite > 0 ? Double(totalBytesExpectedToWrite) / (1024 * 1024) : 468.6
         let frac = expectedMB > 0 ? min(1, max(0, writtenMB / expectedMB)) : 0
         Task { @MainActor in
+            self.isDownloading = true
             self.downloadedMB = writtenMB
             self.totalMB = expectedMB
             self.progress = frac
@@ -302,25 +356,25 @@ extension OfflineModelStore: URLSessionDownloadDelegate {
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
+        // The temp file is deleted as soon as this method returns, so move it synchronously.
         let fm = FileManager.default
-        let base = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)) ?? URL.documentsDirectory
-        var dir = base.appending(path: "SkydiveModels", directoryHint: .isDirectory)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? dir.setResourceValues(values)
-        let dest = dir.appending(path: OfflineModelStore.modelFilename)
-        try? fm.removeItem(at: dest)
         var moveError: String?
-        do {
-            try fm.moveItem(at: location, to: dest)
-            var fileVals = URLResourceValues()
-            fileVals.isExcludedFromBackup = true
-            var mutableDest = dest
-            try? mutableDest.setResourceValues(fileVals)
-        } catch {
-            moveError = error.localizedDescription
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            moveError = "Server returned HTTP \(http.statusCode)"
+        } else {
+            let dest = OfflineModelStore.modelsDirectory().appending(path: OfflineModelStore.modelFilename)
+            try? fm.removeItem(at: dest)
+            do {
+                try fm.moveItem(at: location, to: dest)
+                var fileVals = URLResourceValues()
+                fileVals.isExcludedFromBackup = true
+                var mutableDest = dest
+                try? mutableDest.setResourceValues(fileVals)
+            } catch {
+                moveError = error.localizedDescription
+            }
         }
+        try? fm.removeItem(at: OfflineModelStore.resumeDataURL)
         Task { @MainActor in
             self.isDownloading = false
             self.downloadTask = nil
@@ -334,13 +388,27 @@ extension OfflineModelStore: URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         guard let error else { return }
         let nsErr = error as NSError
-        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
-        let msg = error.localizedDescription
+        // Keep partial progress so the next tap resumes instead of restarting.
+        let resumeData = nsErr.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        let userCancelled = nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled && resumeData == nil
+        if let resumeData, !userCancelled {
+            try? resumeData.write(to: OfflineModelStore.resumeDataURL, options: .atomic)
+        }
+        if userCancelled { return }
+        let msg = resumeData != nil
+            ? "Download paused (\(error.localizedDescription)). Tap Download to resume."
+            : "Download failed: \(error.localizedDescription)"
         Task { @MainActor in
             self.isDownloading = false
             self.downloadTask = nil
-            self.errorMessage = "Download failed: \(msg)"
+            self.errorMessage = msg
+        }
+    }
+
+    nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        Task { @MainActor in
+            self.backgroundCompletionHandler?()
+            self.backgroundCompletionHandler = nil
         }
     }
 }
-

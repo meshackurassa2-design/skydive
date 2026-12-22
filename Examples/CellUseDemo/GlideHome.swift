@@ -403,6 +403,8 @@ private struct SkydiveSettings: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 ProgressView(value: offlineStore.progress)
+                                Text("Keeps downloading if you leave Skydive or lock your iPhone.")
+                                    .font(.caption2).foregroundStyle(.secondary)
                                 Button("Cancel download", role: .destructive) {
                                     offlineStore.cancelDownload()
                                 }.font(.caption)
@@ -411,7 +413,7 @@ private struct SkydiveSettings: View {
                             Button {
                                 offlineStore.startDownload()
                             } label: {
-                                Label("Download Offline AI Brain (468 MB)", systemImage: "arrow.down.circle.fill")
+                                Label(offlineStore.canResume ? "Resume Offline AI Brain download" : "Download Offline AI Brain (468 MB)", systemImage: "arrow.down.circle.fill")
                             }
                         }
                         if !offlineStore.errorMessage.isEmpty {
