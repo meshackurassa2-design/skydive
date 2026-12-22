@@ -103,8 +103,57 @@ workflows:
       groups:
         - skydive_signing
     scripts:
+      - name: Verify signing secrets and fetch Apple provisioning profiles
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, sys, textwrap
+          from pathlib import Path
+
+          required = [
+              "SKYDIVE_BUNDLE_ID",
+              "SKYDIVE_TEAM_ID",
+              "APP_STORE_CONNECT_ISSUER_ID",
+              "APP_STORE_CONNECT_KEY_IDENTIFIER",
+              "APP_STORE_CONNECT_PRIVATE_KEY",
+              "CERTIFICATE_PRIVATE_KEY",
+          ]
+          missing = [k for k in required if not os.environ.get(k, "").strip()]
+          if missing:
+              print("ERROR: The following variables are empty or not assigned to group 'skydive_signing':", file=sys.stderr)
+              for k in missing:
+                  print(f"  - {k}", file=sys.stderr)
+              sys.exit(1)
+
+          def normalize_pem(raw: str, var_name: str, out_path: str) -> None:
+              s = raw.strip().replace("\r\n", "\n").replace("\r", "\n")
+              if "\\n" in s and "\n" not in s:
+                  s = s.replace("\\n", "\n")
+              m = re.match(r"^(-----BEGIN [A-Z0-9 ]+-----)\s*(.*?)\s*(-----END [A-Z0-9 ]+-----)$", s, re.S)
+              if not m:
+                  print(f"ERROR: {var_name} does not look like a PEM key (must include -----BEGIN ...----- and -----END ...-----).", file=sys.stderr)
+                  sys.exit(1)
+              header, body, footer = m.group(1), re.sub(r"\s+", "", m.group(2)), m.group(3)
+              wrapped = "\n".join(textwrap.wrap(body, 64))
+              p = Path(out_path)
+              p.write_text(f"{header}\n{wrapped}\n{footer}\n")
+              os.chmod(p, 0o600)
+
+          normalize_pem(os.environ["APP_STORE_CONNECT_PRIVATE_KEY"], "APP_STORE_CONNECT_PRIVATE_KEY", "/tmp/asc_key.p8")
+          normalize_pem(os.environ["CERTIFICATE_PRIVATE_KEY"], "CERTIFICATE_PRIVATE_KEY", "/tmp/cert_key.pem")
+          print("All 6 skydive_signing variables verified and PEM keys normalized.")
+          PY
+
+          export APP_STORE_CONNECT_PRIVATE_KEY="$(cat /tmp/asc_key.p8)"
+          export CERTIFICATE_PRIVATE_KEY="$(cat /tmp/cert_key.pem)"
+          keychain initialize
+          app-store-connect fetch-signing-files "$SKYDIVE_BUNDLE_ID" --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.tunnel" --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.activity" --type IOS_APP_STORE --create
+          keychain add-certificates
       - name: Install build tools
         script: |
+          set -euo pipefail
           brew install xcodegen ripgrep
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
@@ -112,11 +161,10 @@ workflows:
           fi
           defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
           xcodebuild -version
-      - name: Bootstrap and generate Xcode project
+      - name: Bootstrap, generate Xcode project, and apply profiles
         script: |
+          set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
-          : "${SKYDIVE_BUNDLE_ID:?Missing SKYDIVE_BUNDLE_ID in skydive_signing group}"
-          : "${SKYDIVE_TEAM_ID:?Missing SKYDIVE_TEAM_ID in skydive_signing group}"
           BUILD_NUM=$((76 + ${PROJECT_BUILD_NUMBER:-1}))
           echo "Using CFBundleVersion=${BUILD_NUM}"
           cat > Config/Local.xcconfig <<EOF
@@ -145,17 +193,12 @@ workflows:
           bash Scripts/build-glide-pairing.sh
           xcodegen generate --spec project.yml
           xcodebuild -resolvePackageDependencies -project CellUseDemo.xcodeproj -scheme CellUseDemo
-      - name: Set up App Store / TestFlight code signing
-        script: |
-          keychain initialize
-          app-store-connect fetch-signing-files "$SKYDIVE_BUNDLE_ID" --type IOS_APP_STORE --create
-          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.tunnel" --type IOS_APP_STORE --create
-          app-store-connect fetch-signing-files "${SKYDIVE_BUNDLE_ID}.activity" --type IOS_APP_STORE --create
-          keychain add-certificates
           xcode-project use-profiles --project CellUseDemo.xcodeproj
       - name: Build and upload IPA to Internal TestFlight
         script: |
+          set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
+          export APP_STORE_CONNECT_PRIVATE_KEY="$(cat /tmp/asc_key.p8)"
           mkdir -p .build
           xcode-project build-ipa \
             --project CellUseDemo.xcodeproj \
@@ -164,6 +207,7 @@ workflows:
           ipa_path="$(ls build/ios/ipa/*.ipa | head -n 1)"
           cp "$ipa_path" .build/Skydive-testflight.ipa
           app-store-connect publish --path "$ipa_path"
+          rm -f /tmp/asc_key.p8 /tmp/cert_key.pem
     artifacts:
       - .build/Skydive-testflight.ipa
       - build/ios/ipa/*.ipa
