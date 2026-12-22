@@ -45,6 +45,33 @@ private final class AudioTapBridge: @unchecked Sendable {
     }
 }
 
+// System callbacks below fire on background queues / the realtime audio thread.
+// They must be created outside any @MainActor context, otherwise Swift 6 inserts
+// a main-queue isolation check that aborts the app (EXC_BREAKPOINT).
+private func requestSpeechAuthorizationNonisolated() async -> SFSpeechRecognizerAuthorizationStatus {
+    await withCheckedContinuation { (cont: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+        SFSpeechRecognizer.requestAuthorization { status in
+            cont.resume(returning: status)
+        }
+    }
+}
+
+private func installMeterTapNonisolated(on node: AVAudioInputNode, format: AVAudioFormat, bridge: AudioTapBridge) {
+    node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        bridge.handleBuffer(buffer)
+    }
+}
+
+private func startRecognitionNonisolated(
+    _ recognizer: SFSpeechRecognizer,
+    request: SFSpeechAudioBufferRecognitionRequest,
+    handler: @escaping @Sendable (String?, Bool, Bool) -> Void
+) -> SFSpeechRecognitionTask {
+    recognizer.recognitionTask(with: request) { result, error in
+        handler(result?.bestTranscription.formattedString, result?.isFinal ?? false, error != nil)
+    }
+}
+
 /// Continuous background voice listener powered by iOS on-device `SFSpeechRecognizer`.
 /// Keeps the Dynamic Island waveform active via `SkydiveAudio` and delivers completed
 /// spoken utterances without needing a remote WebRTC connection.
@@ -65,11 +92,7 @@ private final class AudioTapBridge: @unchecked Sendable {
     static func requestPermission() async -> Bool {
         let micGranted = await AVAudioApplication.requestRecordPermission()
         guard micGranted else { return false }
-        let speechStatus = await withCheckedContinuation { (cont: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
-            SFSpeechRecognizer.requestAuthorization { status in
-                cont.resume(returning: status)
-            }
-        }
+        let speechStatus = await requestSpeechAuthorizationNonisolated()
         return speechStatus == .authorized
     }
 
@@ -93,9 +116,7 @@ private final class AudioTapBridge: @unchecked Sendable {
         let tapBridge = AudioTapBridge(meterAudio: meterAudio)
         bridge = tapBridge
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            tapBridge.handleBuffer(buffer)
-        }
+        installMeterTapNonisolated(on: inputNode, format: format, bridge: tapBridge)
 
         engine.prepare()
         try engine.start()
@@ -148,10 +169,7 @@ private final class AudioTapBridge: @unchecked Sendable {
             }
         }
 
-        recognitionTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
-            let text = result?.bestTranscription.formattedString
-            let isFinal = result?.isFinal ?? false
-            let hasError = error != nil
+        recognitionTask = startRecognitionNonisolated(recognizer, request: req) { [weak self] text, isFinal, hasError in
             Task { @MainActor [weak self] in
                 guard let self, self.running else { return }
                 if let text {
@@ -192,3 +210,4 @@ private final class AudioTapBridge: @unchecked Sendable {
         onUtterance?(segment)
     }
 }
+
