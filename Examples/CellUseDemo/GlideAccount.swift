@@ -272,7 +272,7 @@ struct SessionVault {
         guard status == 200 || status == 201,
               let json = try JSONSerialization.jsonObject(with:data) as? [String:Any],
               let transport = json["transport"] as? [String:Any], let answer = transport["sdp"] as? String else {
-            throw GlideError("Skydive declined the session (HTTP \(status)). Check access and usage limits. The unofficial protocol may have changed.")
+            throw GlideError("ChatGPT declined the session (HTTP \(status)). Switch AI Engine to Offline or Groq/Grok in Settings.")
         }
         return answer
     }

@@ -19,9 +19,12 @@ struct GlideHome: View {
     @State private var model = ProbeModel()
     @State private var account = GlideAccount()
     @State private var live = GlideLive()
+    @State private var engine = SkydiveEngineConfig.shared
     @AppStorage("glide.connectedOnce") private var returning = false
     @State private var reconnect: Task<Void,Never>?
     private var canStart: Bool { returning || model.phoneReady }
+    private var needsChatGPTLogin: Bool { engine.mode == .chatgpt && !account.signedIn }
+    private var needsAPIKey: Bool { engine.mode.requiresAPIKey && engine.activeAPIKey.isEmpty }
     @State private var login: Task<Void,Never>?
     @State private var settings = false
     @State private var setup = false
@@ -57,8 +60,8 @@ struct GlideHome: View {
             return live.audioReady ? "Listening" : "Connecting…"
         }
         if live.active { return "Connecting…" }
-        if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve on OpenAI" }
-        if !account.signedIn { return "Talk to your iPhone" }
+        if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve sign-in" }
+        if needsChatGPTLogin { return "Talk to your iPhone" }
         return canStart ? "Ready to dive?" : "Connect this iPhone"
     }
     private var subtitle: String {
@@ -66,18 +69,24 @@ struct GlideHome: View {
         if let issue = live.issue { return issue.hint }
         if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
         if account.busy {
-            if account.code.isEmpty { return "Finish signing in with OpenAI." }
-            return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
+            if account.code.isEmpty { return "Finish signing in." }
+            return copied ? "Paste the code on the approval page. Tap Done to return." : "Copy the code and approve in one tap."
         }
-        if !account.signedIn { return "Use your voice to navigate apps." }
-        return canStart ? "Starting a session shares your screen and microphone with OpenAI." : "Set up screen sharing and touch control."
+        if needsChatGPTLogin { return "Use your voice to navigate apps." }
+        if !canStart { return "Set up screen reading and touch control." }
+        if needsAPIKey { return "Add your \(engine.mode.shortBadge) key in Settings, or switch to 100% Offline mode." }
+        return engine.mode == .offline
+            ? "100% on-device voice and screen control. Nothing leaves your iPhone."
+            : "Voice and screen control powered by \(engine.mode.shortBadge)."
     }
     private var actionTitle: String {
         if reconnect != nil { return "Cancel" }
         if live.active { return "Stop session" }
         if account.busy { return "Cancel sign-in" }
-        if !account.signedIn { return "Connect ChatGPT" }
-        return canStart ? "Start session" : "Set up phone control"
+        if needsChatGPTLogin { return "Connect ChatGPT" }
+        if !canStart { return "Set up phone control" }
+        if needsAPIKey { return "Add \(engine.mode.shortBadge) Key" }
+        return "Start session"
     }
 
     private func handleShortcut() {
@@ -94,24 +103,26 @@ struct GlideHome: View {
     }
 
     private func beginSharing() {
-        if !account.signedIn { usingCode = false; authorize = true }
+        if needsChatGPTLogin { usingCode = false; authorize = true }
         else if !canStart { setup = true }
-        else if shareConsent { startSession() }
+        else if needsAPIKey { settings = true }
+        else if engine.mode == .offline || shareConsent { startSession() }
         else { share = true }
     }
 
     private func startSession() {
-        guard reconnect == nil, !live.active, account.signedIn else { return }
+        guard reconnect == nil, !live.active, (!needsChatGPTLogin && !needsAPIKey) else { return }
         problem = ""
         let tap = ProcessInfo.processInfo.systemUptime
         reconnect = Task { @MainActor in
             defer { reconnect = nil }
             do {
                 guard !Task.isCancelled else { return }
-                let meter = Task { await account.usage() }
+                let useChatGPT = engine.mode == .chatgpt
+                let meter = Task<AccountUsage?,Never> { useChatGPT ? await account.usage() : nil }
                 do { try await model.restorePhone() }
                 catch { meter.cancel(); throw error }
-                guard !Task.isCancelled, phase == .active, !model.backgrounded, account.signedIn else {
+                guard !Task.isCancelled, phase == .active, !model.backgrounded, (!useChatGPT || account.signedIn) else {
                     meter.cancel()
                     if !model.closing { await model.stop() }
                     return
@@ -145,11 +156,9 @@ struct GlideHome: View {
                 HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("Skydive") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
                     .frame(maxWidth:.infinity)
                     .overlay(alignment:.topLeading) {
-                        if account.signedIn {
-                            Button { inbox.open() } label: {
-                                Image(systemName:"bubble.left.and.text.bubble.right").font(.title3).padding(12)
-                            }.accessibilityLabel("Replies").padding(.top,14).disabled(reconnect != nil)
-                        }
+                        Button { inbox.open() } label: {
+                            Image(systemName:"bubble.left.and.text.bubble.right").font(.title3).padding(12)
+                        }.accessibilityLabel("Replies").padding(.top,14).disabled(reconnect != nil)
                     }
                     .overlay(alignment:.topTrailing) {
                         Button { settings = true } label: {
@@ -205,7 +214,7 @@ struct GlideHome: View {
                 }
                 if !live.active && !account.busy && reconnect == nil {
                     if !problem.isEmpty { Text(problem).foregroundStyle(.red).padding(.top,16) }
-                    else if !live.message.isEmpty && account.signedIn {
+                    else if !live.message.isEmpty {
                         Text(live.message).font(.subheadline).foregroundStyle(.secondary).padding(.top,14)
                     }
                 }
@@ -218,7 +227,7 @@ struct GlideHome: View {
                 } label: {
                     HStack(spacing:10) {
                         if live.active { Image(systemName:"stop.fill") }
-                        else if reconnect == nil && !account.busy && account.signedIn && canStart {
+                        else if reconnect == nil && !account.busy && !needsChatGPTLogin && !needsAPIKey && canStart {
                             Image(systemName:"waveform").font(.title3.weight(.semibold))
                         }
                         Text(actionTitle).font(.headline)
@@ -237,15 +246,16 @@ struct GlideHome: View {
                     .contentShape(Capsule())
                 }.buttonStyle(.plain).frame(maxWidth:380)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.24),value:live.active)
-                if !account.busy && !account.signedIn {
+                if !account.busy && needsChatGPTLogin {
                     Button("Sign in with a code instead") { usingCode = true; authorize = true }
                         .font(.subheadline).padding(.top,16)
                 }
                 if live.streaming {
-                    Label("Sharing screen and microphone with OpenAI",systemImage:"dot.radiowaves.left.and.right")
+                    Label(engine.mode == .offline ? "On-device voice control active" : "Active · \(engine.mode.shortBadge)",
+                          systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
-                } else if !live.active && account.signedIn && canStart && reconnect == nil {
-                    Text("Pause or stop anytime").font(.footnote).foregroundStyle(ink.opacity(0.67))
+                } else if !live.active && reconnect == nil {
+                    Text("Created by Dapaz and Company").font(.footnote.weight(.medium)).foregroundStyle(ink.opacity(0.62))
                         .padding(.top,18)
                 }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
@@ -313,13 +323,13 @@ struct GlideHome: View {
             }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text("Sign in on OpenAI’s page. You may see Codex access. This client is unofficial and saves your sign-in in this iPhone’s Keychain until you sign out. Your screen and microphone stay off during sign-in.")
+            Text("Sign in to connect your ChatGPT account. Your session is saved securely in this iPhone’s Keychain until you sign out.")
         }
-        .alert("Share screen and microphone?",isPresented:$share) {
+        .alert("Start live voice control?",isPresented:$share) {
             Button("Start listening") { shareConsent = true; startSession() }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text("When you tap Start or run the Start Skydive shortcut, your screen and microphone, including visible notifications, will stream to OpenAI. Sharing continues when you return here until you tap Pause or Stop.")
+            Text("When active, Skydive uses \(engine.mode.shortBadge) to read your screen and carry out spoken instructions until you tap Pause or Stop.")
         }
         .onChange(of:SkydiveLaunch.shared.pending,initial:true) { _,_ in handleShortcut() }
         .onChange(of:phase) { _, phase in
@@ -336,6 +346,8 @@ private struct SkydiveSettings: View {
     let account: GlideAccount
     let diagnostics: GlideDiagnostics
     @Environment(\.dismiss) private var dismiss
+    @Bindable private var engine = SkydiveEngineConfig.shared
+    @State private var offlineStore = OfflineModelStore.shared
     @AppStorage("skydive.shareConsent.v2") private var consent = false
     @AppStorage("launch.disabled") private var launchDisabled = false
     @AppStorage("launch.alarmRoutine") private var alarmRoutine = false
@@ -366,6 +378,99 @@ private struct SkydiveSettings: View {
         NavigationStack {
             Form {
                 Section {
+                    Picker("AI Engine", selection: $engine.mode) {
+                        ForEach(SkydiveEngineMode.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    switch engine.mode {
+                    case .offline:
+                        LabeledContent("Voice & Screen OCR", value: "Ready (0 MB)")
+                        if offlineStore.isDownloaded {
+                            LabeledContent("Offline AI Brain", value: String(format: "Ready (%.0f MB)", offlineStore.downloadedMB))
+                                .foregroundStyle(.green)
+                            Button("Delete downloaded AI Brain", role: .destructive) {
+                                offlineStore.deleteModel()
+                            }
+                        } else if offlineStore.isDownloading {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Downloading Qwen2.5-0.5B…")
+                                    Spacer()
+                                    Text(String(format: "%.0f / %.0f MB", offlineStore.downloadedMB, offlineStore.totalMB))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                ProgressView(value: offlineStore.progress)
+                                Button("Cancel download", role: .destructive) {
+                                    offlineStore.cancelDownload()
+                                }.font(.caption)
+                            }
+                        } else {
+                            Button {
+                                offlineStore.startDownload()
+                            } label: {
+                                Label("Download Offline AI Brain (468 MB)", systemImage: "arrow.down.circle.fill")
+                            }
+                        }
+                        if !offlineStore.errorMessage.isEmpty {
+                            Text(offlineStore.errorMessage).font(.caption).foregroundStyle(.red)
+                        }
+                    case .groq:
+                        SecureField("Groq API Key (gsk_...)", text: $engine.groqKey)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        if let url = engine.mode.keySignupURL {
+                            Link(destination: url) {
+                                Label("Get Free Groq Key (console.groq.com)", systemImage: "key.fill")
+                            }
+                        }
+                    case .grok:
+                        SecureField("xAI Grok API Key (xai-...)", text: $engine.grokKey)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        if let url = engine.mode.keySignupURL {
+                            Link(destination: url) {
+                                Label("Get xAI Grok Key (console.x.ai)", systemImage: "key.fill")
+                            }
+                        }
+                    case .openrouter:
+                        SecureField("OpenRouter API Key (sk-or-...)", text: $engine.openrouterKey)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        if let url = engine.mode.keySignupURL {
+                            Link(destination: url) {
+                                Label("Get Free OpenRouter Key", systemImage: "key.fill")
+                            }
+                        }
+                    case .custom:
+                        TextField("OpenAI-Compatible Base URL", text: $engine.customBaseURL)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+                        TextField("Vision Model Name", text: $engine.customModel)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        SecureField("Optional API Key", text: $engine.customKey)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    case .chatgpt:
+                        LabeledContent("Account", value: account.signedIn ? "Connected" : "Not signed in")
+                    }
+                } header: {
+                    Text("AI Engine")
+                } footer: {
+                    switch engine.mode {
+                    case .offline:
+                        Text("Works 100% offline with zero limits. Direct commands (“Open Spotify”, “Tap General”, “Scroll down”, “Type hello”) work immediately; download the 468 MB Qwen Brain once for flexible multi-step goals.")
+                    case .groq:
+                        Text("Runs open-source Llama 4 Scout Vision + on-device speech in under 1 second using a free Groq key.")
+                    case .grok:
+                        Text("Runs xAI Grok Vision + on-device speech.")
+                    case .openrouter:
+                        Text("Runs open-source Qwen2.5-VL-72B (:free) + on-device speech.")
+                    case .custom:
+                        Text("Connect to self-hosted Ollama, vLLM, or LM Studio with zero limits.")
+                    case .chatgpt:
+                        Text("Requires a ChatGPT subscription with Skydive realtime access.")
+                    }
+                }
+
+                Section {
                     Button { destination = .phone } label: {
                         Label("Phone control",systemImage:"iphone")
                     }
@@ -378,7 +483,7 @@ private struct SkydiveSettings: View {
                             }
                             Section {
                                 Text("Press and hold the Action Button to open Skydive. Unlock your iPhone if asked.")
-                                Text("Once set up, this starts sharing your screen and microphone with OpenAI. Your sharing confirmation setting still applies.")
+                                Text("Once set up, this starts live voice control using your selected AI Engine.")
                             }
                         }.navigationTitle("Action Button")
                     } label: {
@@ -398,7 +503,7 @@ private struct SkydiveSettings: View {
                     if alarmRoutine && !launchDisabled {
                         Text("Say “Run my alarm shortcut” to run your saved Skydive Alarms shortcut once per session. Only enable this if you trust its actions.")
                     } else if !launchDisabled {
-                        Text("Clock, Spotify and Maps can open without Search. The optional alarm routine requires a trusted shortcut named Skydive Alarms.")
+                        Text("26 built-in and popular apps (Settings, Spotify, WhatsApp, Safari, YouTube, Calculator, Clock, Maps, Notes and more) open directly without Search.")
                     }
                 }
                 ReplyPreferences()
@@ -414,18 +519,16 @@ private struct SkydiveSettings: View {
                         Label(screenCheck,systemImage:"iphone").font(.subheadline)
                     }
                 } footer: {
-                    Text("Tests screen capture on this iPhone using the local VPN. No ChatGPT session starts.")
+                    Text("Tests screen capture on this iPhone using the local VPN.")
                 }
                 if account.signedIn {
                     if consent {
                         Section {
                             Button("Ask before sharing next time") { consent = false }
-                        } footer: {
-                            Text("Start session shares your screen and microphone with OpenAI until you pause or stop.")
                         }
                     }
                     Section {
-                        Button("Sign out",role:.destructive) { confirmSignOut = true }
+                        Button("Sign out of ChatGPT",role:.destructive) { confirmSignOut = true }
                     }
                 }
                 Section {
@@ -433,11 +536,12 @@ private struct SkydiveSettings: View {
                     let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
                     LabeledContent("Skydive",value:"\(version) (build \(build))")
                 } footer: {
-                    Text("An unofficial client for personal use.")
+                    Text("Created by Dapaz and Company")
                 }
             }
             .disabled(checkingPhone)
             .interactiveDismissDisabled(checkingPhone)
+            .onAppear { offlineStore.refreshState() }
             .task(id:checkingPhone) { if checkingPhone { await runPhoneCheck() } }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() }.disabled(checkingPhone) }
@@ -447,7 +551,7 @@ private struct SkydiveSettings: View {
                 case .usage: RunDetails(diagnostics:diagnostics,account:account)
                 }
             }
-            .confirmationDialog("Sign out of Skydive?",isPresented:$confirmSignOut,titleVisibility:.visible) {
+            .confirmationDialog("Sign out of ChatGPT?",isPresented:$confirmSignOut,titleVisibility:.visible) {
                 Button("Sign out",role:.destructive) {
                     do { try account.logout(); consent = false; dismiss() }
                     catch { logoutError = true }

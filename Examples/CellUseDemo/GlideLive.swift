@@ -214,6 +214,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
 
     private weak var usageAccount: GlideAccount?
+    @ObservationIgnored private var localMode = false
+    @ObservationIgnored private var voiceListener: OfflineVoiceListener?
+    @ObservationIgnored private var actionWorker: Task<Void,Never>?
     private var armed = false
     var streaming: Bool { connected && armed }
 
@@ -237,6 +240,29 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         armed = true
         shareAfter = Date()
         frameTime = .distantPast
+        if localMode {
+            do {
+                try Self.activateAudio()
+                guard let capture else { audioFailed(); return }
+                try voiceListener?.start(
+                    meterAudio: capture,
+                    offlineOnly: SkydiveEngineConfig.shared.mode == .offline
+                )
+            } catch {
+                audioFailed()
+                return
+            }
+            diagnostics.sharing(true)
+            acceptingNotesSince = ProcessInfo.processInfo.systemUptime
+            issue = nil
+            audioReady = true
+            quietInput = false
+            message = "What would you like to do?"
+            activity.ensureActive()
+            activity.update(.sharing)
+            if let capture { activity.follow(capture) }
+            return
+        }
         do {
             if AVAudioSession.sharedInstance().category == .record { try PhoneMic.activate() }
             else { try Self.activateAudio() }
@@ -356,6 +382,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     func pause() {
         guard streaming else { return }
+        actionWorker?.cancel(); actionWorker = nil
+        voiceListener?.stop()
         launcher.cancelLaunch()
         transition = UUID()
         cancelContact()
@@ -394,6 +422,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     func stop(_ reason: String = "Session ended.", _ end: GlideReport.End = .stopped) {
         guard active else { return }
+        actionWorker?.cancel(); actionWorker = nil
+        voiceListener?.stop(); voiceListener = nil
+        localMode = false
         launcher.cancelLaunch()
         if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
         audioObserver = nil
@@ -474,12 +505,344 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
             }
         }
+        let useLocalPipeline = SkydiveEngineConfig.shared.mode != .chatgpt
+        localMode = useLocalPipeline
         run = Task {
             do {
-                guard await AVAudioApplication.requestRecordPermission() else { throw GlideError("Allow microphone access in Settings.") }
-                try Task.checkCancellation()
-                try await connect(model,account)
+                if useLocalPipeline {
+                    guard await OfflineVoiceListener.requestPermission() else {
+                        throw GlideError("Allow Microphone and Speech Recognition in iPhone Settings.")
+                    }
+                    try Task.checkCancellation()
+                    try await connectLocal(model)
+                } else {
+                    guard await AVAudioApplication.requestRecordPermission() else {
+                        throw GlideError("Allow microphone access in Settings.")
+                    }
+                    try Task.checkCancellation()
+                    try await connect(model,account)
+                }
             } catch { if generation == id { stop(error.localizedDescription, failure) } }
+        }
+    }
+
+    private func connectLocal(_ model: ProbeModel) async throws {
+        try Self.activateAudio()
+        let io = SkydiveAudio()
+        capture = io
+        let listener = OfflineVoiceListener()
+        listener.onUtterance = { [weak self, weak model] spoken in
+            guard let self, let model else { return }
+            self.handleLocalUtterance(spoken, model: model)
+        }
+        voiceListener = listener
+        activity.setBackgrounded(leftApp)
+        activity.start()
+        diagnostics.connected()
+        connected = true
+        resume(model)
+
+        while !Task.isCancelled && active {
+            try await Task.sleep(for: .milliseconds(250), clock: .continuous)
+            guard !Task.isCancelled, active else { return }
+            if device == nil || model.session?.id != device?.id {
+                stop("Phone control disconnected.", .phoneDisconnected)
+                return
+            }
+            if streaming && AVAudioApplication.shared.isInputMuted {
+                pause()
+                issue = .muted
+                needsUnmute = true
+                message = "Skydive’s microphone is muted."
+            }
+        }
+    }
+
+    private func publishReply(_ text: String, kind: SessionNote.Kind = .reply) {
+        let noteItem = SessionNote(kind, text)
+        let now = ProcessInfo.processInfo.systemUptime
+        display(noteItem, arrival: now)
+        if kind != .progress {
+            ReplyInbox.shared.receive(SavedReply(id: UUID(), date: Date(), note: noteItem))
+        }
+    }
+
+    private func waitForFreshLocalFrame(_ model: ProbeModel, after cutoff: Date = .distantPast) async -> RemoteDisplayFrame? {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(2200))
+        while ContinuousClock.now < deadline && !Task.isCancelled {
+            if let f = model.latestFrame,
+               f.metadata.orientation == .portrait,
+               f.metadata.receivedAt > cutoff,
+               -f.metadata.receivedAt.timeIntervalSinceNow <= 2.2 {
+                return f
+            }
+            try? await Task.sleep(for: .milliseconds(60), clock: .continuous)
+        }
+        return model.latestFrame
+    }
+
+    private func ensureOutsideSkydiveIfNeeded(_ model: ProbeModel) async throws {
+        guard !leftApp || !model.backgrounded else { return }
+        guard let device, model.session?.id == device.id else {
+            throw GlideError("Phone control unavailable.")
+        }
+        try await device.command(.buttonTap(.home))
+        inputs += 1
+        lastAction = Date()
+        activity.performedAction()
+        try await Task.sleep(for: .milliseconds(650), clock: .continuous)
+    }
+
+    private func deliverLocalAction(_ action: PhoneAction, model: ProbeModel) async throws {
+        try await ensureOutsideSkydiveIfNeeded(model)
+        guard let device, model.session?.id == device.id, model.inputReady else {
+            throw GlideError("Touch control unavailable.")
+        }
+        let size = originalSize
+        try await PhoneInputDelivery.deliver(
+            action,
+            settleVertical: true,
+            contextIsValid: {
+                self.streaming && model.inputReady && model.session?.id == device.id
+            },
+            send: { event in
+                try await device.command(CellUseRuntime.nativeCommand(event, width: Int(size.width), height: Int(size.height)))
+            },
+            sleep: { delay in
+                try await Task.sleep(for: .seconds(delay * 0.8), clock: .continuous)
+            }
+        )
+        inputs += 1
+        lastAction = Date()
+        activity.performedAction()
+    }
+
+    private func executeLocalStep(_ step: PlannedStep, model: ProbeModel) async throws -> String {
+        try Task.checkCancellation()
+        guard streaming, let device, model.session?.id == device.id else {
+            throw GlideError("Session paused.")
+        }
+
+        switch step {
+        case .stopSession:
+            stop("Session ended.", .hangup)
+            return "stopped"
+
+        case .home:
+            try await device.command(.buttonTap(.home))
+            inputs += 1
+            lastAction = Date()
+            activity.performedAction()
+            try await Task.sleep(for: .milliseconds(550), clock: .continuous)
+            return "home"
+
+        case .openKnownApp(let app):
+            let sessionID = generation
+            if !UserDefaults.standard.bool(forKey: "launch.disabled") {
+                let (opened, _) = try await launcher.openApp(app) {
+                    self.streaming && self.generation == sessionID && model.session?.id == device.id
+                }
+                if opened {
+                    inputs += 1
+                    lastAction = Date()
+                    activity.performedAction()
+                    try await Task.sleep(for: .milliseconds(650), clock: .continuous)
+                    return "open(\(app.displayName))"
+                }
+            }
+            return try await executeLocalStep(.openSpotlightApp(app.displayName), model: model)
+
+        case .openSpotlightApp(let name):
+            try await device.command(.buttonTap(.home))
+            try await Task.sleep(for: .milliseconds(600), clock: .continuous)
+            try await deliverLocalAction(.swipe(fromX: 0.5, fromY: 0.30, toX: 0.5, toY: 0.76, duration: 0.28), model: model)
+            try await Task.sleep(for: .milliseconds(550), clock: .continuous)
+            let safeName = String(name.unicodeScalars.filter { $0.isASCII && $0.value >= 32 }.prefix(28))
+            if !safeName.isEmpty {
+                try await deliverLocalAction(.typeText(safeName), model: model)
+                try await Task.sleep(for: .milliseconds(550), clock: .continuous)
+                if let frame = await waitForFreshLocalFrame(model) {
+                    let els = await ScreenOCRScanner.scan(frame.image)
+                    if let hit = els.first(where: { $0.y > 0.16 && $0.y < 0.55 && $0.text.lowercased().contains(safeName.lowercased()) }) {
+                        try await deliverLocalAction(.tap(x: hit.x, y: hit.y), model: model)
+                    }
+                }
+            }
+            return "spotlight(\(name))"
+
+        case .tapLabel(let query):
+            try await ensureOutsideSkydiveIfNeeded(model)
+            for attempt in 0..<3 {
+                try Task.checkCancellation()
+                let cutoff = attempt == 0 ? Date.distantPast : lastAction
+                guard let frame = await waitForFreshLocalFrame(model, after: cutoff) else { break }
+                let elements = await ScreenOCRScanner.scan(frame.image)
+                if let match = ScreenOCRScanner.bestMatch(for: query, in: elements) {
+                    try await deliverLocalAction(.tap(x: match.x, y: match.y), model: model)
+                    try await Task.sleep(for: .milliseconds(450), clock: .continuous)
+                    return "tap(\(match.text))"
+                }
+                if attempt < 2 {
+                    try await deliverLocalAction(.swipe(fromX: 0.5, fromY: 0.72, toX: 0.5, toY: 0.34, duration: 0.32), model: model)
+                    try await Task.sleep(for: .milliseconds(480), clock: .continuous)
+                }
+            }
+            publishReply("Couldn’t find “\(query)” on this screen.", kind: .help)
+            return "miss(\(query))"
+
+        case .tapPoint(let x, let y):
+            try await deliverLocalAction(.tap(x: x, y: y), model: model)
+            try await Task.sleep(for: .milliseconds(450), clock: .continuous)
+            return String(format: "tap(%.2f,%.2f)", x, y)
+
+        case .typeText(let raw):
+            let ascii = String(raw.unicodeScalars.filter { $0.isASCII && $0.value >= 32 }.prefix(64))
+            guard !ascii.isEmpty else {
+                publishReply("Only printable English/ASCII characters can be typed directly.", kind: .help)
+                return "skip_type"
+            }
+            var idx = ascii.startIndex
+            while idx < ascii.endIndex {
+                let end = ascii.index(idx, offsetBy: 30, limitedBy: ascii.endIndex) ?? ascii.endIndex
+                let chunk = String(ascii[idx..<end])
+                try await deliverLocalAction(.typeText(chunk), model: model)
+                idx = end
+            }
+            try await Task.sleep(for: .milliseconds(300), clock: .continuous)
+            return "type(\(ascii))"
+
+        case .pressEnter:
+            try await ensureOutsideSkydiveIfNeeded(model)
+            if let frame = await waitForFreshLocalFrame(model) {
+                let els = await ScreenOCRScanner.scan(frame.image)
+                if let key = els.last(where: {
+                    $0.y > 0.72 && ["search", "go", "return", "done", "send", "join"].contains($0.text.lowercased())
+                }) {
+                    try await deliverLocalAction(.tap(x: key.x, y: key.y), model: model)
+                    return "key(\(key.text))"
+                }
+            }
+            try await deliverLocalAction(.tap(x: 0.88, y: 0.90), model: model)
+            return "enter"
+
+        case .scrollDown(let dist):
+            let start = min(0.84, 0.5 + dist / 2)
+            let end = max(0.16, 0.5 - dist / 2)
+            try await deliverLocalAction(.swipe(fromX: 0.5, fromY: start, toX: 0.5, toY: end, duration: 0.32), model: model)
+            try await Task.sleep(for: .milliseconds(450), clock: .continuous)
+            return "scroll_down"
+
+        case .scrollUp(let dist):
+            let start = max(0.18, 0.5 - dist / 2)
+            let end = min(0.84, 0.5 + dist / 2)
+            try await deliverLocalAction(.swipe(fromX: 0.5, fromY: start, toX: 0.5, toY: end, duration: 0.32), model: model)
+            try await Task.sleep(for: .milliseconds(450), clock: .continuous)
+            return "scroll_up"
+
+        case .swipeLeft:
+            try await deliverLocalAction(.swipe(fromX: 0.84, fromY: 0.5, toX: 0.16, toY: 0.5, duration: 0.28), model: model)
+            try await Task.sleep(for: .milliseconds(420), clock: .continuous)
+            return "swipe_left"
+
+        case .swipeRight:
+            try await deliverLocalAction(.swipe(fromX: 0.16, fromY: 0.5, toX: 0.84, toY: 0.5, duration: 0.28), model: model)
+            try await Task.sleep(for: .milliseconds(420), clock: .continuous)
+            return "swipe_right"
+
+        case .goBack:
+            try await deliverLocalAction(.swipe(fromX: 0.04, fromY: 0.5, toX: 0.72, toY: 0.5, duration: 0.28), model: model)
+            try await Task.sleep(for: .milliseconds(450), clock: .continuous)
+            return "back"
+
+        case .waitSeconds(let s):
+            try await Task.sleep(for: .seconds(min(3, max(0.1, s))), clock: .continuous)
+            return "wait"
+
+        case .readScreen:
+            guard let frame = await waitForFreshLocalFrame(model) else {
+                publishReply("Couldn’t read the current screen.", kind: .help)
+                return "read_fail"
+            }
+            let els = await ScreenOCRScanner.scan(frame.image)
+            let summary = els.prefix(8).map(\.text).joined(separator: " · ")
+            publishReply(summary.isEmpty ? "No readable text found on screen." : summary, kind: .reply)
+            return "read_screen"
+
+        case .reply(let text):
+            let isHelp = text.lowercased().hasPrefix("[help]")
+            let cleaned = isHelp ? String(text.dropFirst(6)).trimmingCharacters(in: .whitespaces) : text
+            publishReply(cleaned, kind: isHelp ? .help : .reply)
+            return "reply"
+        }
+    }
+
+    private func handleLocalUtterance(_ spoken: String, model: ProbeModel) {
+        guard streaming else { return }
+        actionWorker?.cancel()
+        actionWorker = Task { @MainActor [weak self] in
+            guard let self, self.streaming else { return }
+            self.publishReply("“\(String(spoken.prefix(46)))”", kind: .progress)
+            do {
+                if let directSteps = FastPathPlanner.parseDirectSteps(spoken) {
+                    for step in directSteps {
+                        try Task.checkCancellation()
+                        _ = try await self.executeLocalStep(step, model: model)
+                    }
+                    return
+                }
+
+                // Multi-step AI Brain execution (Offline Qwen GGUF or Groq / xAI Grok / OpenRouter / Custom)
+                let cfg = SkydiveEngineConfig.shared
+                let offlineStore = OfflineModelStore.shared
+                offlineStore.refreshState()
+                let localPath = offlineStore.isDownloaded ? offlineStore.modelURL.path : nil
+
+                // If the user is still inside Skydive and named a known app in their natural sentence, open it first
+                if !self.leftApp {
+                    let lower = spoken.lowercased()
+                    if let matchedApp = QuickLaunch.allCases.first(where: {
+                        $0 != .routine && lower.contains($0.displayName.lowercased())
+                    }) {
+                        _ = try await self.executeLocalStep(.openKnownApp(matchedApp), model: model)
+                    } else if lower.contains("open ") || lower.contains("tap ") || lower.contains("scroll") {
+                        _ = try await self.executeLocalStep(.home, model: model)
+                    }
+                }
+
+                var history: [String] = []
+                for _ in 0..<7 {
+                    try Task.checkCancellation()
+                    guard self.streaming else { return }
+                    let cutoff = history.isEmpty ? Date.distantPast : self.lastAction
+                    guard let frame = await self.waitForFreshLocalFrame(model, after: cutoff) else {
+                        self.publishReply("Waiting for a fresh screen image.", kind: .help)
+                        return
+                    }
+                    let elements = await ScreenOCRScanner.scan(frame.image)
+                    let (nextStep, isDone) = try await BrainInference.decideNextStep(
+                        goal: spoken,
+                        history: history,
+                        cgImage: frame.image,
+                        elements: elements,
+                        mode: cfg.mode,
+                        baseURL: cfg.activeBaseURL,
+                        modelName: cfg.activeModelName,
+                        apiKey: cfg.activeAPIKey,
+                        localModelPath: localPath
+                    )
+                    try Task.checkCancellation()
+                    if isDone { return }
+                    guard let nextStep else { return }
+                    let tag = try await self.executeLocalStep(nextStep, model: model)
+                    history.append(tag)
+                    if case .reply = nextStep { return }
+                    if case .stopSession = nextStep { return }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                self.publishReply(error.localizedDescription, kind: .help)
+            }
         }
     }
 

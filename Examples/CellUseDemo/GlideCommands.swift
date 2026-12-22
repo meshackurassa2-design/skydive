@@ -229,14 +229,115 @@ struct NavigationFeedback {
 
 // Local routing never forwards a supplied URL, shortcut name or arguments.
 // Only a complete reserved command can select one of three fixed app links.
-enum QuickLaunch: String, CaseIterable {
+enum QuickLaunch: String, CaseIterable, Sendable {
     case clock = "f1", spotify = "f2", maps = "f3", routine = "f4"
+    case settings = "app_settings", calculator = "app_calculator", safari = "app_safari"
+    case notes = "app_notes", messages = "app_messages", phone = "app_phone", mail = "app_mail"
+    case photos = "app_photos", camera = "app_camera", calendar = "app_calendar"
+    case reminders = "app_reminders", music = "app_music", weather = "app_weather"
+    case files = "app_files", appStore = "app_store", shortcuts = "app_shortcuts"
+    case whatsapp = "app_whatsapp", youtube = "app_youtube", instagram = "app_instagram"
+    case tiktok = "app_tiktok", telegram = "app_telegram", twitter = "app_twitter"
+    case contacts = "app_contacts"
+
     var pairedTarget: UInt32? {
         switch self {
         case .clock: 1
         case .spotify: 2
         case .maps: 3
+        case .settings: 4
+        case .calculator: 5
+        case .safari: 6
+        case .notes: 7
+        case .messages: 8
+        case .phone: 9
+        case .mail: 10
+        case .photos: 11
+        case .camera: 12
+        case .calendar: 13
+        case .reminders: 14
+        case .music: 15
+        case .weather: 16
+        case .files: 17
+        case .appStore: 18
+        case .shortcuts: 19
+        case .whatsapp: 20
+        case .youtube: 21
+        case .instagram: 22
+        case .tiktok: 23
+        case .telegram: 24
+        case .twitter: 25
+        case .contacts: 26
         case .routine: nil
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .clock: "Clock"
+        case .spotify: "Spotify"
+        case .maps: "Maps"
+        case .settings: "Settings"
+        case .calculator: "Calculator"
+        case .safari: "Safari"
+        case .notes: "Notes"
+        case .messages: "Messages"
+        case .phone: "Phone"
+        case .mail: "Mail"
+        case .photos: "Photos"
+        case .camera: "Camera"
+        case .calendar: "Calendar"
+        case .reminders: "Reminders"
+        case .music: "Music"
+        case .weather: "Weather"
+        case .files: "Files"
+        case .appStore: "App Store"
+        case .shortcuts: "Shortcuts"
+        case .whatsapp: "WhatsApp"
+        case .youtube: "YouTube"
+        case .instagram: "Instagram"
+        case .tiktok: "TikTok"
+        case .telegram: "Telegram"
+        case .twitter: "X"
+        case .contacts: "Contacts"
+        case .routine: "Skydive Alarms"
+        }
+    }
+
+    static func matchAppName(_ raw: String) -> Self? {
+        let cleaned = raw.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            .replacingOccurrences(of: "apple ", with: "")
+            .replacingOccurrences(of: "the ", with: "")
+            .replacingOccurrences(of: " app", with: "")
+        switch cleaned {
+        case "clock", "alarm", "alarms", "timer", "stopwatch": return .clock
+        case "spotify": return .spotify
+        case "maps", "map": return .maps
+        case "settings", "setting", "preferences": return .settings
+        case "calculator", "calc": return .calculator
+        case "safari", "browser": return .safari
+        case "notes", "note": return .notes
+        case "messages", "message", "imessage", "sms", "texts": return .messages
+        case "phone", "calls", "dialer": return .phone
+        case "mail", "email", "emails": return .mail
+        case "photos", "photo", "gallery": return .photos
+        case "camera": return .camera
+        case "calendar": return .calendar
+        case "reminders", "reminder": return .reminders
+        case "music": return .music
+        case "weather": return .weather
+        case "files", "file": return .files
+        case "app store", "appstore": return .appStore
+        case "shortcuts", "shortcut": return .shortcuts
+        case "whatsapp", "whats app": return .whatsapp
+        case "youtube", "you tube": return .youtube
+        case "instagram", "ig", "insta": return .instagram
+        case "tiktok", "tik tok": return .tiktok
+        case "telegram": return .telegram
+        case "x", "twitter": return .twitter
+        case "contacts", "contact", "address book": return .contacts
+        default: return nil
         }
     }
     static let routineURL = URL(string:"shortcuts://run-shortcut?name=Skydive%20Alarms")!

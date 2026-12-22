@@ -55,6 +55,29 @@ mod quick_launch {
             1 => "com.apple.mobiletimer",
             2 => "com.spotify.client",
             3 => "com.apple.Maps",
+            4 => "com.apple.Preferences",
+            5 => "com.apple.calculator",
+            6 => "com.apple.mobilesafari",
+            7 => "com.apple.mobilenotes",
+            8 => "com.apple.MobileSMS",
+            9 => "com.apple.mobilephone",
+            10 => "com.apple.mobilemail",
+            11 => "com.apple.mobileslideshow",
+            12 => "com.apple.camera",
+            13 => "com.apple.mobilecal",
+            14 => "com.apple.reminders",
+            15 => "com.apple.Music",
+            16 => "com.apple.weather",
+            17 => "com.apple.DocumentsApp",
+            18 => "com.apple.AppStore",
+            19 => "com.apple.shortcuts",
+            20 => "net.whatsapp.WhatsApp",
+            21 => "com.google.ios.youtube",
+            22 => "com.burbn.instagram",
+            23 => "com.zhiliaoapp.musically",
+            24 => "ph.telegra.Telegraph",
+            25 => "com.atebits.Tweetie2",
+            26 => "com.apple.MobileAddressBook",
             _ => return 0,
         };
         let Ok(mut slot) = SLOT.lock() else { return 0 };
@@ -152,7 +175,7 @@ mod quick_launch {
             assert!(skydive_launch_ms(id, false) >= 0 && skydive_launch_ms(id, true) >= 0);
             skydive_launch_poll(id, true);
         });
-        assert_eq!(skydive_launch_begin(4), 0);
+        assert_eq!(skydive_launch_begin(999), 0);
         let first = skydive_launch_begin(1);
         assert_ne!(first, 0);
         assert_eq!(skydive_launch_begin(2), 0);

@@ -18,7 +18,7 @@ import Observation
 
 struct StartSkydiveIntent: AppIntent {
     static let title: LocalizedStringResource = "Start Skydive"
-    static let description = IntentDescription("Open Skydive and start sharing your screen and microphone with OpenAI using your sharing preferences.")
+    static let description = IntentDescription("Open Skydive and start voice control using your AI engine preferences.")
     static var supportedModes: IntentModes { .foreground(.immediate) }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
 

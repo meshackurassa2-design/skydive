@@ -5,6 +5,8 @@
 @interface SkydiveAudio : NSObject <RTCAudioDevice>
 - (BOOL)startCapture;
 - (void)stopCapture;
+- (void)ingestExternalPCM:(const int16_t *)samples count:(size_t)count;
+- (void)resetExternalState;
 @property(nonatomic,readonly) uint64_t waveformSnapshot;
 @property(nonatomic,readonly) NSUInteger inputFrames;
 @property(nonatomic,readonly) NSUInteger deliveredFrames;

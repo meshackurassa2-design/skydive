@@ -106,6 +106,23 @@ static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
 - (void)stopCapture {
     @synchronized (self) { [self closeUnit]; }
 }
+- (void)ingestExternalPCM:(const int16_t *)samples count:(size_t)count {
+    if (!samples || count == 0) return;
+    atomic_fetch_add(&_received, count);
+    atomic_store_explicit(&_snapshot, waveformAppend(&_wave, samples, count), memory_order_relaxed);
+    if (!atomic_load(&_signal)) {
+        for (size_t i = 0; i < count; i++) {
+            if (samples[i] > 3 || samples[i] < -3) { atomic_store(&_signal, true); break; }
+        }
+    }
+    atomic_fetch_add(&_sent, count);
+}
+- (void)resetExternalState {
+    _wave = (Waveform){0};
+    atomic_store(&_snapshot, 0);
+    atomic_store(&_signal, false);
+    atomic_store(&_status, 0);
+}
 - (void)closeUnit {
     atomic_store(&_sharing,false);
     if (_unit) {
