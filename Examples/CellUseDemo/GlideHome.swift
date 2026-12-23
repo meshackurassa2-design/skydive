@@ -428,6 +428,32 @@ private struct SkydiveSettings: View {
                         if !offlineStore.errorMessage.isEmpty {
                             Text(offlineStore.errorMessage).font(.caption).foregroundStyle(.red)
                         }
+                    case .gemini:
+                        HStack {
+                            SecureField("Gemini API Key (AQ... or AIza...)", text: $engine.geminiKey)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            Button("Paste") {
+                                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                    engine.geminiKey = clip
+                                }
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                        }
+                        Picker("Model", selection: $engine.geminiModel) {
+                            Text("Gemini 3.5 Flash Lite (Fastest)").tag("gemini-3.5-flash-lite")
+                            Text("Gemini 3.5 Flash (Balanced)").tag("gemini-3.5-flash")
+                            Text("Gemini 3.8 Flash (Smartest)").tag("gemini-3.8-flash")
+                            Text("Gemini 3.1 Pro (Best Reasoning)").tag("gemini-3.1-pro-preview")
+                        }
+                        if !engine.geminiKey.isEmpty {
+                            Label("Key saved in Keychain", systemImage: "checkmark.seal.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        }
+                        if let url = engine.mode.keySignupURL {
+                            Link(destination: url) {
+                                Label("Get Gemini Key (aistudio.google.com)", systemImage: "key.fill")
+                            }
+                        }
                     case .groq:
                         HStack {
                             SecureField("Groq API Key (gsk_...)", text: $engine.groqKey)
@@ -505,6 +531,8 @@ private struct SkydiveSettings: View {
                     switch engine.mode {
                     case .offline:
                         Text("Works 100% offline with zero limits. Direct commands (“Open Spotify”, “Tap General”, “Scroll down”, “Type hello”) work immediately; download the 468 MB Qwen Brain once for flexible multi-step goals.")
+                    case .gemini:
+                        Text("Uses Google’s native Gemini Vision API (supports AQ. and AIza keys) with screenshot + OCR understanding, 20-step planning, and Safety Pause.")
                     case .groq:
                         Text("Runs open-source Llama 4 Scout Vision + on-device speech in under 1 second using a free Groq key.")
                     case .grok:
@@ -542,6 +570,12 @@ private struct SkydiveSettings: View {
                         }.navigationTitle("Action Button")
                     } label: {
                         Label("Action Button",systemImage:"button.vertical.left.press")
+                    }
+                    NavigationLink { ProfileVaultView() } label: {
+                        Label("My Profile & Memory", systemImage: "person.text.rectangle")
+                    }
+                    NavigationLink { AgentStepLogView() } label: {
+                        Label("Agent Step Log", systemImage: "list.bullet.rectangle")
                     }
                     NavigationLink { MicrophoneCheck() } label: {
                         Label("Test microphone",systemImage:"mic")

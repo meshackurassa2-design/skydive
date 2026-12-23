@@ -221,6 +221,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     @ObservationIgnored private var pendingSend: (name: String, text: String, at: Date)?
     /// A WhatsApp chat opened and waiting for the user to dictate the message.
     @ObservationIgnored private var pendingCompose: (name: String, at: Date)?
+    /// A sensitive tap (payment, booking confirmation, delete) waiting for voice confirmation.
+    @ObservationIgnored private var pendingConfirm: (x: Double, y: Double, label: String, at: Date)?
     @ObservationIgnored private var actionWorker: Task<Void,Never>?
     private var armed = false
     var streaming: Bool { connected && armed }
@@ -820,6 +822,17 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             publishReply(summary.isEmpty ? "No readable text found on screen." : summary, kind: .reply)
             return "read_screen"
 
+        case .remember(let key, let value):
+            AgentStepLog.shared.record(step: "remember", detail: "\(key) = \(value)")
+            return "remember(\(key)=\(value))"
+
+        case .fillProfile(let field):
+            guard let value = UserProfileVault.shared.value(for: field) else {
+                publishReply("No \(field) saved yet. Add it in Settings → My Profile & Memory.", kind: .help)
+                return "profile_missing(\(field))"
+            }
+            return try await executeLocalStep(.typeText(value), model: model)
+
         case .reply(let text):
             let isHelp = text.lowercased().hasPrefix("[help]")
             let cleaned = isHelp ? String(text.dropFirst(6)).trimmingCharacters(in: .whitespaces) : text
@@ -867,8 +880,25 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         return nil
     }
 
-    /// Handles "send" / "cancel" after a message is prepared, or the dictated text after a chat opens.
+    /// Handles "confirm" / "send" / "cancel" for safety pauses and WhatsApp messages,
+    /// or the dictated text after a chat opens.
     private func handlePendingMessage(_ spoken: String, model: ProbeModel) async throws -> Bool {
+        if let confirm = pendingConfirm {
+            pendingConfirm = nil
+            guard Date().timeIntervalSince(confirm.at) < 90 else { return false }
+            if MessageIntent.isConfirm(spoken) {
+                try await deliverLocalAction(.tap(x: confirm.x, y: confirm.y), model: model)
+                AgentStepLog.shared.record(step: "confirm_tap", detail: confirm.label, changed: true)
+                publishReply("Confirmed \(confirm.label).", kind: .done)
+                return true
+            }
+            if MessageIntent.isCancel(spoken) {
+                AgentStepLog.shared.record(step: "confirm_cancel", detail: confirm.label)
+                publishReply("Okay, cancelled \(confirm.label).", kind: .reply)
+                return true
+            }
+            return false
+        }
         if let pending = pendingSend {
             pendingSend = nil
             guard Date().timeIntervalSince(pending.at) < 90 else { return false }
@@ -1140,6 +1170,15 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             self.publishReply("“\(String(spoken.prefix(46)))”", kind: .progress)
             do {
                 if try await self.handlePendingMessage(spoken, model: model) { return }
+                if let savedMsg = UserProfileVault.shared.handleRememberCommand(spoken) {
+                    AgentStepLog.shared.record(step: "memory", detail: savedMsg)
+                    self.publishReply(savedMsg, kind: .done)
+                    return
+                }
+                if let fillField = Self.matchQuickFillCommand(spoken) {
+                    _ = try await self.executeLocalStep(.fillProfile(fillField), model: model)
+                    return
+                }
                 if let intent = MessageIntent.parse(spoken) {
                     try await self.runWhatsAppMessage(intent, model: model)
                     return
@@ -1181,8 +1220,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
 
                 var history: [String] = []
-                let maxSteps = cfg.mode == .offline ? 6 : 12
-                for _ in 0..<maxSteps {
+                var scratchpad = TaskScratchpad()
+                let profileSummary = UserProfileVault.shared.promptSummary()
+                let maxSteps = cfg.mode == .offline ? 6 : 20
+                for stepIndex in 0..<maxSteps {
                     try Task.checkCancellation()
                     guard self.streaming else { return }
                     let cutoff = history.isEmpty ? Date.distantPast : self.lastAction
@@ -1191,6 +1232,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         return
                     }
                     let elements = await ScreenOCRScanner.scan(frame.image)
+                    let beforeFP = ScreenFingerprint.of(elements)
                     let (nextStep, isDone) = try await BrainInference.decideNextStep(
                         goal: spoken,
                         history: history,
@@ -1200,22 +1242,69 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         baseURL: cfg.activeBaseURL,
                         modelName: cfg.activeModelName,
                         apiKey: cfg.activeAPIKey,
-                        localModelPath: localPath
+                        localModelPath: localPath,
+                        scratchpad: scratchpad.summary,
+                        profileSummary: profileSummary
                     )
                     try Task.checkCancellation()
-                    if isDone { return }
+                    if isDone {
+                        AgentStepLog.shared.record(step: "done", detail: "Goal finished after \(stepIndex) steps")
+                        return
+                    }
                     guard let nextStep else { return }
+
+                    if case .remember(let k, let v) = nextStep {
+                        scratchpad.set(k, value: v)
+                        history.append("remember(\(k)=\(v))")
+                        AgentStepLog.shared.record(step: "remember", detail: "\(k) = \(v)")
+                        continue
+                    }
+
+                    // Mandatory Safety Pause before payments, booking confirmations, or deletes.
+                    if case .tapPoint(let tx, let ty) = nextStep,
+                       let risky = SafetyGate.riskyLabel(atX: tx, y: ty, in: elements) {
+                        self.pendingConfirm = (tx, ty, risky, Date())
+                        AgentStepLog.shared.record(step: "safety_pause", detail: risky)
+                        self.publishReply("Safety pause: tap “\(risky)”? Say “confirm” to proceed, or “cancel”.", kind: .help)
+                        return
+                    }
+
                     let tag = try await self.executeLocalStep(nextStep, model: model)
-                    history.append(tag)
-                    if case .reply = nextStep { return }
+                    if case .reply = nextStep {
+                        AgentStepLog.shared.record(step: "reply", detail: tag)
+                        return
+                    }
                     if case .stopSession = nextStep { return }
+
+                    // Self-healing verification: did the screen actually change after this step?
+                    var changed: Bool? = nil
+                    if let afterFrame = await self.waitForFreshLocalFrame(model, after: self.lastAction) {
+                        let afterEls = await ScreenOCRScanner.scan(afterFrame.image)
+                        let afterFP = ScreenFingerprint.of(afterEls)
+                        changed = (afterFP != beforeFP)
+                    }
+                    AgentStepLog.shared.record(step: "step \(stepIndex + 1)", detail: tag, changed: changed)
+                    history.append(changed == false ? "\(tag)[NO_CHANGE]" : tag)
                 }
+                self.publishReply("Reached max steps (\(maxSteps)). Say what to do next.", kind: .help)
             } catch is CancellationError {
                 return
             } catch {
+                AgentStepLog.shared.record(step: "error", detail: error.localizedDescription)
                 self.publishReply(error.localizedDescription, kind: .help)
             }
         }
+    }
+
+    private static func matchQuickFillCommand(_ spoken: String) -> String? {
+        let low = spoken.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let prefixes = ["fill my ", "type my ", "enter my ", "put my ", "use my "]
+        guard let prefix = prefixes.first(where: { low.hasPrefix($0) }) else { return nil }
+        let rest = String(low.dropFirst(prefix.count))
+        for field in ["email", "phone", "number", "name", "full name", "home", "home address", "work", "work address", "office", "city"] {
+            if rest == field || rest.hasPrefix(field + " ") { return field }
+        }
+        return nil
     }
 
     private static func activateAudio() throws {

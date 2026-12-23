@@ -8,6 +8,7 @@ import CellUse
 
 enum SkydiveEngineMode: String, CaseIterable, Identifiable, Sendable {
     case offline = "offline"
+    case gemini = "gemini"
     case groq = "groq"
     case grok = "grok"
     case openrouter = "openrouter"
@@ -19,6 +20,7 @@ enum SkydiveEngineMode: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .offline: "100% Offline (On-Device)"
+        case .gemini: "Google Gemini Vision"
         case .groq: "Groq (Free Open-Source)"
         case .grok: "xAI Grok Vision"
         case .openrouter: "OpenRouter (Qwen-VL Free)"
@@ -30,6 +32,7 @@ enum SkydiveEngineMode: String, CaseIterable, Identifiable, Sendable {
     var shortBadge: String {
         switch self {
         case .offline: "Offline On-Device"
+        case .gemini: "Google Gemini"
         case .groq: "Groq Open-Source"
         case .grok: "xAI Grok"
         case .openrouter: "OpenRouter Qwen-VL"
@@ -41,6 +44,7 @@ enum SkydiveEngineMode: String, CaseIterable, Identifiable, Sendable {
     var defaultBaseURL: String {
         switch self {
         case .offline, .chatgpt: ""
+        case .gemini: "https://generativelanguage.googleapis.com/v1beta"
         case .groq: "https://api.groq.com/openai/v1"
         case .grok: "https://api.x.ai/v1"
         case .openrouter: "https://openrouter.ai/api/v1"
@@ -51,6 +55,7 @@ enum SkydiveEngineMode: String, CaseIterable, Identifiable, Sendable {
     var defaultVisionModel: String {
         switch self {
         case .offline: "qwen2.5-0.5b-instruct-q4_k_m"
+        case .gemini: "gemini-3.5-flash-lite"
         case .groq: "meta-llama/llama-4-scout-17b-16e-instruct"
         case .grok: "grok-2-vision-1212"
         case .openrouter: "qwen/qwen2.5-vl-72b-instruct:free"
@@ -61,6 +66,7 @@ enum SkydiveEngineMode: String, CaseIterable, Identifiable, Sendable {
 
     var keySignupURL: URL? {
         switch self {
+        case .gemini: URL(string: "https://aistudio.google.com/apikey")
         case .groq: URL(string: "https://console.groq.com/keys")
         case .grok: URL(string: "https://console.x.ai/")
         case .openrouter: URL(string: "https://openrouter.ai/settings/keys")
@@ -70,7 +76,7 @@ enum SkydiveEngineMode: String, CaseIterable, Identifiable, Sendable {
 
     var requiresAPIKey: Bool {
         switch self {
-        case .groq, .grok, .openrouter: true
+        case .gemini, .groq, .grok, .openrouter: true
         case .offline, .custom, .chatgpt: false
         }
     }
@@ -124,6 +130,12 @@ struct SkydiveKeyVault {
     var customModel: String {
         didSet { UserDefaults.standard.set(customModel, forKey: "skydive.engine.customModel") }
     }
+    var geminiModel: String {
+        didSet { UserDefaults.standard.set(geminiModel, forKey: "skydive.engine.geminiModel") }
+    }
+    var geminiKey: String {
+        didSet { SkydiveKeyVault.write(geminiKey, for: "gemini") }
+    }
     var groqKey: String {
         didSet { SkydiveKeyVault.write(groqKey, for: "groq") }
     }
@@ -142,6 +154,8 @@ struct SkydiveKeyVault {
         self.mode = SkydiveEngineMode(rawValue: savedMode) ?? .offline
         self.customBaseURL = UserDefaults.standard.string(forKey: "skydive.engine.customURL") ?? SkydiveEngineMode.custom.defaultBaseURL
         self.customModel = UserDefaults.standard.string(forKey: "skydive.engine.customModel") ?? SkydiveEngineMode.custom.defaultVisionModel
+        self.geminiModel = UserDefaults.standard.string(forKey: "skydive.engine.geminiModel") ?? SkydiveEngineMode.gemini.defaultVisionModel
+        self.geminiKey = SkydiveKeyVault.read("gemini")
         self.groqKey = SkydiveKeyVault.read("groq")
         self.grokKey = SkydiveKeyVault.read("grok")
         self.openrouterKey = SkydiveKeyVault.read("openrouter")
@@ -150,6 +164,7 @@ struct SkydiveKeyVault {
 
     var activeAPIKey: String {
         switch mode {
+        case .gemini: geminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         case .groq: groqKey.trimmingCharacters(in: .whitespacesAndNewlines)
         case .grok: grokKey.trimmingCharacters(in: .whitespacesAndNewlines)
         case .openrouter: openrouterKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -163,6 +178,10 @@ struct SkydiveKeyVault {
     }
 
     var activeModelName: String {
+        if mode == .gemini {
+            let gm = geminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return gm.isEmpty ? mode.defaultVisionModel : gm
+        }
         let custom = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
         return mode == .custom ? (custom.isEmpty ? mode.defaultVisionModel : custom) : mode.defaultVisionModel
     }
@@ -170,7 +189,7 @@ struct SkydiveKeyVault {
     var isReadyWithoutChatGPT: Bool {
         switch mode {
         case .offline, .custom: true
-        case .groq, .grok, .openrouter: !activeAPIKey.isEmpty
+        case .gemini, .groq, .grok, .openrouter: !activeAPIKey.isEmpty
         case .chatgpt: false
         }
     }
@@ -276,6 +295,8 @@ enum PlannedStep: Sendable {
     case goBack
     case waitSeconds(Double)
     case readScreen
+    case remember(String, String)
+    case fillProfile(String)
     case reply(String)
     case stopSession
 }
@@ -401,32 +422,36 @@ struct BrainDecisionDTO: Decodable, Sendable {
     let text: String?
     let app: String?
     let dir: String?
+    let key: String?
+    let value: String?
+    let field: String?
 }
 
 enum BrainInference {
     static let systemPrompt = """
-    You control an iPhone screen for the user's spoken request.
-    You receive the user's goal, previous actions, and visible screen elements [id] "label" at (x, y) in 0..1 coordinates from top-left.
+    You are Skydive, an autonomous iPhone agent controlling the user's screen step by step.
+    You receive the user's goal, scratchpad memory (facts saved earlier in this task), user profile summary, previous steps (marked [NO_CHANGE] if the screen did not change), the screenshot image, and visible OCR elements [id] "label" at (x, y) in 0..1 coordinates from top-left.
     Output ONLY a single compact JSON object choosing the NEXT single step:
     - Tap a listed OCR element: {"action":"tap_id","id":3}
     - Tap normalized coordinates: {"action":"tap","x":0.5,"y":0.5}
     - Type ASCII text into active field: {"action":"type","text":"hello"}
+    - Fill a saved profile field (name, email, phone, home, work, city) into the active text box: {"action":"fill_profile","field":"email"}
+    - Save a fact in scratchpad across app switches (prices, ETAs, booking refs, OTPs): {"action":"remember","key":"bolt_fare","value":"8500 TZS"}
     - Press Return/Search key: {"action":"enter"}
-    - Open an app by name: {"action":"open","app":"Settings"}
+    - Open an app by name: {"action":"open","app":"Bolt"}
     - Go to Home Screen: {"action":"home"}
     - Scroll list: {"action":"scroll","dir":"down"} or {"action":"scroll","dir":"up"}
     - Go back one screen: {"action":"back"}
-    - Answer a question or report blocker (<=60 chars): {"action":"reply","text":"short answer"}
+    - Answer a question, compare options, or ask the user for clarification (<=140 chars): {"action":"reply","text":"short answer"}
     - Task already complete on screen: {"action":"done"}
     How to work:
-    - If the needed app is not open, use "open" first (e.g. Boomplay, YouTube, WhatsApp, Spotify).
-    - To find a song, video, person or product inside an app: tap its Search field or magnifier, "type" the query, then tap the best matching result.
-    - After typing in a search box, tap the matching result or use "enter".
-    - To play media, tap the song/video title or its play button.
-    - Look at the previous steps: never repeat the same tap twice in a row; try a different element or scroll.
+    - If the needed app is not open, use "open" first (Bolt, Uber, Safari, WhatsApp, Boomplay, YouTube, Gmail, Calendar, Notes, etc.).
+    - For bookings & comparisons (rides, flights, hotels, shopping): read prices/ETAs/options, save them with "remember" before switching apps, then compare and report clearly using "reply" BEFORE finalizing payment.
+    - To fill a booking or login form, use "fill_profile" for saved personal fields (never invent credentials, card numbers, or PINs).
+    - If the previous step has [NO_CHANGE], do NOT repeat it — try a different element, scroll, or use coordinates from the screenshot.
     - Prefer tap_id with a listed element over raw coordinates.
-    - When the goal is visibly achieved (chat open, song playing, page shown), answer {"action":"done"}.
-    Never purchase, delete data, send money, or send sensitive credentials.
+    - When the goal is visibly achieved, answer {"action":"done"}.
+    NEVER pay, transfer money, enter PINs, delete data, or finalize purchases without pausing for user confirmation.
     """
 
     static func parseDecision(_ raw: String, elements: [ScreenElement]) -> PlannedStep? {
@@ -469,6 +494,17 @@ enum BrainInference {
             return .scrollDown(0.35)
         case "back":
             return .goBack
+        case "remember", "note", "save":
+            let k = (dto.key ?? "note").trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = (dto.value ?? dto.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !v.isEmpty else { return nil }
+            return .remember(k, v)
+        case "fill_profile", "autofill":
+            let f = (dto.field ?? dto.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !f.isEmpty else { return nil }
+            return .fillProfile(f)
+        case "read_screen":
+            return .readScreen
         case "reply", "answer", "help":
             if let t = dto.text, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return .reply(t.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -490,13 +526,17 @@ enum BrainInference {
         baseURL: String,
         modelName: String,
         apiKey: String,
-        localModelPath: String?
+        localModelPath: String?,
+        scratchpad: String = "empty",
+        profileSummary: String = ""
     ) async throws -> (step: PlannedStep?, isDone: Bool) {
         // The small offline model has a limited context window; keep the screen map compact.
         let mapText = ScreenOCRScanner.formatPromptMap(mode == .offline ? Array(elements.prefix(28)) : elements)
+        let profileLine = profileSummary.isEmpty ? "" : "User profile: \(profileSummary)\n"
         let userText = """
         User request: \(goal)
-        Previous steps (\(history.count)): \(history.isEmpty ? "none" : history.joined(separator: " -> "))
+        Scratchpad memory: \(scratchpad)
+        \(profileLine)Previous steps (\(history.count)): \(history.isEmpty ? "none" : history.joined(separator: " -> "))
         Visible screen OCR elements:
         \(mapText)
         Return JSON for the single next action (or {"action":"done"} if finished):
@@ -524,6 +564,20 @@ enum BrainInference {
                 .reply("Download the Offline AI Brain in Settings for flexible goals, or say 'Open <app>' / 'Tap <button>'."),
                 true
             )
+        }
+
+        // Native Google Gemini API (supports both AQ. auth keys and AIza keys).
+        if mode == .gemini {
+            let content = try await callGeminiVision(
+                userText: userText,
+                cgImage: cgImage,
+                modelName: modelName,
+                apiKey: apiKey
+            )
+            if content.lowercased().contains("\"action\":\"done\"") || content.lowercased().contains("\"action\": \"done\"") {
+                return (nil, true)
+            }
+            return (parseDecision(content, elements: elements), false)
         }
 
         // OpenAI-compatible Vision API (Groq / xAI Grok / OpenRouter / Custom Ollama)
@@ -580,5 +634,70 @@ enum BrainInference {
             return (nil, true)
         }
         return (parseDecision(content, elements: elements), false)
+    }
+
+    private static func callGeminiVision(
+        userText: String,
+        cgImage: CGImage,
+        modelName: String,
+        apiKey: String
+    ) async throws -> String {
+        let safeModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chosen = safeModel.isEmpty ? SkydiveEngineMode.gemini.defaultVisionModel : safeModel
+        guard let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(chosen):generateContent") else {
+            throw GlideError("Invalid Gemini model name in Settings.")
+        }
+        var parts: [[String: Any]] = [["text": userText]]
+        if let jpegBase64 = ScreenOCRScanner.encodeJPEG(cgImage) {
+            parts.append([
+                "inline_data": [
+                    "mime_type": "image/jpeg",
+                    "data": jpegBase64
+                ]
+            ])
+        }
+        let payload: [String: Any] = [
+            "system_instruction": ["parts": [["text": systemPrompt]]],
+            "contents": [["role": "user", "parts": parts]],
+            "generationConfig": [
+                "temperature": 0.1,
+                "maxOutputTokens": 256,
+                "responseMimeType": "application/json"
+            ]
+        ]
+        var req = URLRequest(url: endpoint, timeoutInterval: 22)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        try Task.checkCancellation()
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(code) else {
+            let errBody = extractAPIError(data)
+            throw GlideError("Gemini returned HTTP \(code)\(errBody.isEmpty ? ". Check your API key or model in Settings." : ": \(errBody)")")
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let candidates = root["candidates"] as? [[String: Any]],
+              let content = candidates.first?["content"] as? [String: Any],
+              let resParts = content["parts"] as? [[String: Any]] else {
+            throw GlideError("Unexpected response from Gemini.")
+        }
+        let combined = resParts
+            .filter { ($0["thought"] as? Bool) != true }
+            .compactMap { $0["text"] as? String }
+            .joined(separator: "\n")
+        guard !combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw GlideError("Gemini returned an empty response.")
+        }
+        return combined
+    }
+
+    private static func extractAPIError(_ data: Data) -> String {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let err = root["error"] as? [String: Any],
+              let msg = err["message"] as? String else { return "" }
+        return String(msg.prefix(90))
     }
 }
