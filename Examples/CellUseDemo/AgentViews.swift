@@ -50,8 +50,65 @@ struct ProfileVaultView: View {
             } footer: {
                 Text("Example: “Mama = Mary John”, “Office is at Posta”. You can also say “Remember my home is Mikocheni” while Skydive is running.")
             }
+            Section {
+                NavigationLink { VoiceCorrectionsView() } label: {
+                    LabeledContent("Voice Corrections", value: "\(VoiceCorrections.shared.rules.count)")
+                }
+            } header: {
+                Text("Pronunciation Help")
+            } footer: {
+                Text("Fix words Skydive often mishears — or say “When I say jotion, I mean Joshan”.")
+            }
         }
         .navigationTitle("My Profile & Memory")
+    }
+}
+
+/// Editable "When I say X, mean Y" dictionary for non-native English, Swahili, and names.
+struct VoiceCorrectionsView: View {
+    @Bindable private var vc = VoiceCorrections.shared
+    @State private var heardInput = ""
+    @State private var meanInput = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("When Skydive hears (e.g. boom play)", text: $heardInput)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                TextField("Change it to (e.g. Boomplay)", text: $meanInput)
+                    .autocorrectionDisabled()
+                Button {
+                    vc.addRule(heard: heardInput, replacement: meanInput)
+                    heardInput = ""
+                    meanInput = ""
+                } label: {
+                    Label("Add Correction", systemImage: "plus.circle.fill")
+                }
+                .disabled(heardInput.trimmingCharacters(in: .whitespaces).isEmpty || meanInput.trimmingCharacters(in: .whitespaces).isEmpty)
+            } header: {
+                Text("Add a Word Fix")
+            } footer: {
+                Text("You can also teach fixes by voice while running: “When I say jotion, I mean Joshan”.")
+            }
+
+            Section("Active Corrections (\(vc.rules.count))") {
+                ForEach(vc.rules) { rule in
+                    HStack {
+                        Text(rule.heard).foregroundStyle(.secondary)
+                        Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
+                        Text(rule.replacement).fontWeight(.medium)
+                    }
+                }
+                .onDelete { idx in
+                    vc.rules.remove(atOffsets: idx)
+                }
+                Button("Reset to Defaults", role: .destructive) {
+                    vc.resetDefaults()
+                }
+            }
+        }
+        .navigationTitle("Voice Corrections")
     }
 }
 

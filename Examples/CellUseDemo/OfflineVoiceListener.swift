@@ -6,6 +6,10 @@ private final class AudioTapBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private weak var meterAudio: SkydiveAudio?
+    private var captureAudio = false
+    /// Bounded 16kHz mono PCM16 buffer for optional Gemini/Groq Whisper transcription (max ~10s = 320 KB).
+    private var clipSamples: [Int16] = []
+    private let maxSamples = 160_000
 
     init(meterAudio: SkydiveAudio?) {
         self.meterAudio = meterAudio
@@ -17,31 +21,108 @@ private final class AudioTapBridge: @unchecked Sendable {
         lock.unlock()
     }
 
+    func setCaptureAudio(_ enabled: Bool) {
+        lock.lock()
+        captureAudio = enabled
+        if !enabled { clipSamples.removeAll(keepingCapacity: false) }
+        lock.unlock()
+    }
+
+    func resetClip() {
+        lock.lock()
+        clipSamples.removeAll(keepingCapacity: true)
+        lock.unlock()
+    }
+
+    func consumeWAV() -> Data? {
+        lock.lock()
+        let samples = clipSamples
+        clipSamples.removeAll(keepingCapacity: true)
+        lock.unlock()
+        // Require at least ~0.25s of audio to avoid sending blank clips.
+        guard samples.count >= 4000 else { return nil }
+        return Self.makeWAV(samples: samples, sampleRate: 16_000)
+    }
+
     func handleBuffer(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
         let activeRequest = request
         let meter = meterAudio
+        let shouldCapture = captureAudio
         lock.unlock()
 
         activeRequest?.append(buffer)
 
-        guard let meter else { return }
         let frameCount = Int(buffer.frameLength)
         guard frameCount > 0 else { return }
+
+        var pcm16: [Int16]?
         if let floatData = buffer.floatChannelData?[0] {
-            var pcm16 = [Int16](repeating: 0, count: frameCount)
+            var converted = [Int16](repeating: 0, count: frameCount)
             for i in 0..<frameCount {
                 let clamped = max(-1.0, min(1.0, floatData[i]))
-                pcm16[i] = Int16(clamped * 32767.0)
+                converted[i] = Int16(clamped * 32767.0)
             }
-            pcm16.withUnsafeBufferPointer { ptr in
-                if let base = ptr.baseAddress {
-                    meter.ingestExternalPCM(base, count: frameCount)
+            if let meter {
+                converted.withUnsafeBufferPointer { ptr in
+                    if let base = ptr.baseAddress {
+                        meter.ingestExternalPCM(base, count: frameCount)
+                    }
                 }
             }
+            pcm16 = shouldCapture ? converted : nil
         } else if let int16Data = buffer.int16ChannelData?[0] {
-            meter.ingestExternalPCM(int16Data, count: frameCount)
+            meter?.ingestExternalPCM(int16Data, count: frameCount)
+            if shouldCapture {
+                pcm16 = Array(UnsafeBufferPointer(start: int16Data, count: frameCount))
+            }
         }
+
+        if let pcm16, shouldCapture {
+            let sr = max(16_000.0, buffer.format.sampleRate)
+            let stride = max(1, Int((sr / 16_000.0).rounded()))
+            lock.lock()
+            if clipSamples.count < maxSamples {
+                var idx = 0
+                while idx < pcm16.count && clipSamples.count < maxSamples {
+                    clipSamples.append(pcm16[idx])
+                    idx += stride
+                }
+            }
+            lock.unlock()
+        }
+    }
+
+    private static func makeWAV(samples: [Int16], sampleRate: UInt32) -> Data {
+        let dataBytes = UInt32(samples.count * 2)
+        var data = Data(capacity: 44 + Int(dataBytes))
+        func appendLE32(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendLE16(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(Data("RIFF".utf8))
+        appendLE32(36 + dataBytes)
+        data.append(Data("WAVE".utf8))
+        data.append(Data("fmt ".utf8))
+        appendLE32(16)
+        appendLE16(1) // PCM
+        appendLE16(1) // mono
+        appendLE32(sampleRate)
+        appendLE32(sampleRate * 2)
+        appendLE16(2)
+        appendLE16(16)
+        data.append(Data("data".utf8))
+        appendLE32(dataBytes)
+        samples.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                data.append(UnsafeBufferPointer(start: UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self), count: Int(dataBytes)))
+            }
+        }
+        return data
     }
 }
 
@@ -72,9 +153,9 @@ private func startRecognitionNonisolated(
     }
 }
 
-/// Continuous background voice listener powered by iOS on-device `SFSpeechRecognizer`.
-/// Keeps the Dynamic Island waveform active via `SkydiveAudio` and delivers completed
-/// spoken utterances without needing a remote WebRTC connection.
+/// Continuous background voice listener powered by iOS on-device `SFSpeechRecognizer`
+/// with vocabulary biasing (`contextualStrings`) and optional PCM WAV capture for
+/// higher-accuracy Gemini / Groq Whisper transcription.
 @MainActor final class OfflineVoiceListener {
     private let engine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
@@ -87,12 +168,14 @@ private func startRecognitionNonisolated(
     private var running = false
     private var muted = false
     private var preferOfflineOnly = true
+    private var captureClips = false
     /// Bumped every recognition cycle so late callbacks from a cancelled task are ignored.
     private var cycleID = 0
     private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
     private var healthTimer: Task<Void, Never>?
     private var inputFormat: AVAudioFormat?
-    var onUtterance: ((String) -> Void)?
+    /// Delivers (Apple Speech transcript, optional 16kHz mono WAV clip for AI refinement).
+    var onUtterance: ((String, Data?) -> Void)?
     var onError: ((String) -> Void)?
 
     static func requestPermission() async -> Bool {
@@ -102,12 +185,15 @@ private func startRecognitionNonisolated(
         return speechStatus == .authorized
     }
 
-    func start(meterAudio: SkydiveAudio, offlineOnly: Bool) throws {
+    func start(meterAudio: SkydiveAudio, offlineOnly: Bool, locale: Locale = .current, captureClips: Bool = false) throws {
         stop()
         preferOfflineOnly = offlineOnly
+        self.captureClips = captureClips
         meterAudio.resetExternalState()
 
-        let chosen = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        let chosen = SFSpeechRecognizer(locale: locale)
+            ?? SFSpeechRecognizer(locale: Locale.current)
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
         guard let chosen else {
             throw GlideError("Speech recognition is unavailable for this language.")
         }
@@ -120,6 +206,7 @@ private func startRecognitionNonisolated(
         }
 
         let tapBridge = AudioTapBridge(meterAudio: meterAudio)
+        tapBridge.setCaptureAudio(captureClips)
         bridge = tapBridge
         inputFormat = format
         inputNode.removeTap(onBus: 0)
@@ -153,6 +240,7 @@ private func startRecognitionNonisolated(
         let inputNode = engine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return }
+        tapBridge.setCaptureAudio(captureClips)
         inputNode.removeTap(onBus: 0)
         installMeterTapNonisolated(on: inputNode, format: format, bridge: tapBridge)
         inputFormat = format
@@ -174,6 +262,7 @@ private func startRecognitionNonisolated(
             silenceTimer?.cancel()
             restartTimer?.cancel()
             bridge?.setRequest(nil)
+            bridge?.resetClip()
             currentRequest?.endAudio()
             currentRequest = nil
             recognitionTask?.cancel()
@@ -196,6 +285,7 @@ private func startRecognitionNonisolated(
         healthTimer?.cancel()
         healthTimer = nil
         bridge?.setRequest(nil)
+        bridge?.setCaptureAudio(false)
         currentRequest?.endAudio()
         currentRequest = nil
         recognitionTask?.cancel()
@@ -217,6 +307,7 @@ private func startRecognitionNonisolated(
         restartTimer?.cancel()
         // Detach the old request first so its cancellation callback can't restart us again.
         bridge?.setRequest(nil)
+        bridge?.resetClip()
         currentRequest?.endAudio()
         recognitionTask?.cancel()
         recognitionTask = nil
@@ -225,6 +316,7 @@ private func startRecognitionNonisolated(
 
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
+        req.contextualStrings = VoiceCorrections.shared.contextualHints()
         if recognizer.supportsOnDeviceRecognition {
             req.requiresOnDeviceRecognition = true
         } else if preferOfflineOnly {
@@ -269,7 +361,7 @@ private func startRecognitionNonisolated(
         }
         let myCycle = cycleID
         silenceTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
             guard let self, self.running, self.cycleID == myCycle else { return }
             self.flushCurrentSegment()
             // Start a clean recognizer for the next command so old text never piles up.
@@ -285,7 +377,7 @@ private func startRecognitionNonisolated(
         let segment = String(full[idx...]).trimmingCharacters(in: .whitespacesAndNewlines)
         consumedPrefixCount = full.count
         guard segment.count >= 2 else { return }
-        onUtterance?(segment)
+        let wav = captureClips ? bridge?.consumeWAV() : nil
+        onUtterance?(segment, wav)
     }
 }
-

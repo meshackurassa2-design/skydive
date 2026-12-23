@@ -354,6 +354,7 @@ private struct SkydiveSettings: View {
     let diagnostics: GlideDiagnostics
     @Environment(\.dismiss) private var dismiss
     @Bindable private var engine = SkydiveEngineConfig.shared
+    @Bindable private var voicePrefs = VoiceCorrections.shared
     @State private var offlineStore = OfflineModelStore.shared
     @AppStorage("skydive.shareConsent.v2") private var consent = false
     @AppStorage("launch.disabled") private var launchDisabled = false
@@ -574,6 +575,9 @@ private struct SkydiveSettings: View {
                     NavigationLink { ProfileVaultView() } label: {
                         Label("My Profile & Memory", systemImage: "person.text.rectangle")
                     }
+                    NavigationLink { VoiceCorrectionsView() } label: {
+                        Label("Voice Corrections", systemImage: "waveform.badge.magnifyingglass")
+                    }
                     NavigationLink { AgentStepLogView() } label: {
                         Label("Agent Step Log", systemImage: "list.bullet.rectangle")
                     }
@@ -585,6 +589,12 @@ private struct SkydiveSettings: View {
                     }
                 }
                 Section {
+                    Picker("Speech language", selection: $voicePrefs.localePreset) {
+                        ForEach(SpeechLocalePreset.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    Toggle("AI Voice Accuracy (Gemini / Groq)", isOn: $voicePrefs.aiTranscribeEnabled)
                     Toggle("Speak replies out loud",isOn:$speakReplies)
                     if speakReplies {
                         NavigationLink { VoicePicker() } label: {
@@ -639,6 +649,11 @@ private struct SkydiveSettings: View {
             .disabled(checkingPhone)
             .interactiveDismissDisabled(checkingPhone)
             .onAppear { offlineStore.refreshState() }
+            .onChange(of: engine.mode) { _, newMode in
+                if newMode != .offline {
+                    Task { await LocalLlamaActor.shared.unload() }
+                }
+            }
             .task(id:checkingPhone) { if checkingPhone { await runPhoneCheck() } }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() }.disabled(checkingPhone) }

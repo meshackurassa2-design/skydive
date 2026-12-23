@@ -35,15 +35,17 @@ private final class LlamaBox: @unchecked Sendable {
         llama_backend_init()
         var mparams = llama_model_default_params()
         mparams.n_gpu_layers = 0
+        mparams.use_mmap = true
         let loadedModel: OpaquePointer? = llama_model_load_from_file(path, mparams)
         guard let loadedModel else {
             throw LocalLlamaError.loadFailed
         }
 
-        let threads = Int32(max(2, min(4, ProcessInfo.processInfo.processorCount - 2)))
+        // Keep CPU light (2 threads) so iOS scrolling and foreground apps stay smooth.
+        let threads: Int32 = 2
         var cparams = llama_context_default_params()
-        cparams.n_ctx = 2048
-        cparams.n_batch = 512
+        cparams.n_ctx = 1024
+        cparams.n_batch = 256
         cparams.n_threads = threads
         cparams.n_threads_batch = threads
 
@@ -92,16 +94,15 @@ private final class LlamaBox: @unchecked Sendable {
 
         let prompt = "<|im_start|>system\n\(system)<|im_end|>\n<|im_start|>user\n\(user)<|im_end|>\n<|im_start|>assistant\n{"
         let tokens = Self.tokenize(vocab: vocab, text: prompt, addBos: false)
-        guard !tokens.isEmpty, tokens.count < 1900 else {
+        guard !tokens.isEmpty, tokens.count < 900 else {
             throw LocalLlamaError.promptTooLong
         }
 
         if let mem = llama_get_memory(context) {
             llama_memory_clear(mem, true)
         }
-        // Feed the prompt in small chunks: a single batch larger than n_batch makes
-        // llama_process fail ("Offline AI inference was interrupted").
-        let chunkSize = 256
+        // Feed the prompt in small chunks to avoid overloading CPU/batch limits.
+        let chunkSize = 128
         var start = 0
         while start < tokens.count {
             if Task.isCancelled { throw CancellationError() }
@@ -198,18 +199,32 @@ private final class LlamaBox: @unchecked Sendable {
 actor LocalLlamaActor {
     static let shared = LocalLlamaActor()
     private var engine: LlamaBox?
+    private var idleTask: Task<Void, Never>?
 
     func unload() {
+        idleTask?.cancel()
+        idleTask = nil
         engine = nil
     }
 
+    private func scheduleIdleUnload() {
+        idleTask?.cancel()
+        idleTask = Task {
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            self.engine = nil
+        }
+    }
+
     func completeJSON(modelPath: String, system: String, user: String) async throws -> String {
+        idleTask?.cancel()
         if engine?.path != modelPath {
             engine = nil
             engine = try LlamaBox(path: modelPath)
         }
         guard let box = engine else { throw LocalLlamaError.loadFailed }
-        return try await Task.detached(priority: .userInitiated) {
+        defer { scheduleIdleUnload() }
+        // Utility priority prevents the offline model from starving UI animations or foreground apps.
+        return try await Task.detached(priority: .utility) {
             try box.generateJSON(system: system, user: user)
         }.value
     }

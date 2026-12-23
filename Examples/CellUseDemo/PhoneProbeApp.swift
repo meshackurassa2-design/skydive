@@ -23,6 +23,13 @@ struct PhoneProbeApp: App {
     init() {
         SessionActivity.clearPreviousSessions()
         ContinuedWork.shared.prepareConfiguration()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { await LocalLlamaActor.shared.unload() }
+        }
     }
     var body: some Scene {
         WindowGroup { GlideHome() }

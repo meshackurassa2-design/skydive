@@ -251,9 +251,14 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             do {
                 try Self.activateAudio()
                 guard let capture else { audioFailed(); return }
+                let cfg = SkydiveEngineConfig.shared
+                let vc = VoiceCorrections.shared
+                let wantClips = vc.aiTranscribeEnabled && (cfg.mode == .gemini || cfg.mode == .groq) && !cfg.activeAPIKey.isEmpty
                 try voiceListener?.start(
                     meterAudio: capture,
-                    offlineOnly: SkydiveEngineConfig.shared.mode == .offline
+                    offlineOnly: cfg.mode == .offline,
+                    locale: vc.selectedLocale,
+                    captureClips: wantClips
                 )
             } catch {
                 audioFailed()
@@ -433,6 +438,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         actionWorker?.cancel(); actionWorker = nil
         replySpeaker.stop()
         voiceListener?.stop(); voiceListener = nil
+        Task { await LocalLlamaActor.shared.unload() }
         localMode = false
         launcher.cancelLaunch()
         if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
@@ -540,16 +546,31 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         let io = SkydiveAudio()
         capture = io
         let listener = OfflineVoiceListener()
-        listener.onUtterance = { [weak self, weak model] spoken in
+        listener.onUtterance = { [weak self, weak model] rawSpoken, wavData in
             guard let self, let model else { return }
-            switch WakeWord.filter(spoken) {
-            case .command(let command):
-                self.handleLocalUtterance(command, model: model)
-            case .armed:
-                self.publishReply("Yes?", kind: .reply)
-            case .ignored:
-                // Probably a video, music or someone else talking — not a command.
-                break
+            Task { @MainActor [weak self, weak model] in
+                guard let self, let model, self.streaming else { return }
+                let cfg = SkydiveEngineConfig.shared
+                let vc = VoiceCorrections.shared
+                var text = rawSpoken
+                if vc.aiTranscribeEnabled, let wavData, (cfg.mode == .gemini || cfg.mode == .groq) {
+                    if let better = await AudioTranscriber.transcribe(wavData: wavData, mode: cfg.mode, apiKey: cfg.activeAPIKey) {
+                        text = better
+                    }
+                }
+                let corrected = vc.apply(to: text)
+                if corrected != rawSpoken {
+                    AgentStepLog.shared.record(step: "heard", detail: "“\(rawSpoken)” → “\(corrected)”")
+                }
+                switch WakeWord.filter(corrected) {
+                case .command(let command):
+                    self.handleLocalUtterance(command, model: model)
+                case .armed:
+                    self.publishReply("Yes?", kind: .reply)
+                case .ignored:
+                    // Probably a video, music or someone else talking — not a command.
+                    break
+                }
             }
         }
         voiceListener = listener
@@ -1175,6 +1196,26 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     self.publishReply(savedMsg, kind: .done)
                     return
                 }
+                if let aliasMsg = VoiceCorrections.shared.handleTeachCommand(spoken) {
+                    AgentStepLog.shared.record(step: "voice_alias", detail: aliasMsg)
+                    self.publishReply(aliasMsg, kind: .done)
+                    return
+                }
+                if let coachReq = ScreenCoach.parse(spoken, defaultLanguage: UserProfileVault.shared.preferredLanguage) {
+                    let cfg = SkydiveEngineConfig.shared
+                    let shot = await self.waitForFreshLocalFrame(model)?.image
+                    let answer = await ScreenCoach.run(
+                        coachReq,
+                        cgImage: shot,
+                        mode: cfg.mode,
+                        baseURL: cfg.activeBaseURL,
+                        modelName: cfg.activeModelName,
+                        apiKey: cfg.activeAPIKey
+                    )
+                    AgentStepLog.shared.record(step: "coach", detail: String(answer.prefix(120)))
+                    self.publishReply(answer, kind: .reply)
+                    return
+                }
                 if let fillField = Self.matchQuickFillCommand(spoken) {
                     _ = try await self.executeLocalStep(.fillProfile(fillField), model: model)
                     return
@@ -1195,11 +1236,14 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     return
                 }
 
-                // Multi-step AI Brain execution (Offline Qwen GGUF or Groq / xAI Grok / OpenRouter / Custom)
+                // Multi-step AI Brain execution (Offline Qwen GGUF or Gemini / Groq / xAI Grok / OpenRouter / Custom)
                 let cfg = SkydiveEngineConfig.shared
-                let offlineStore = OfflineModelStore.shared
-                offlineStore.refreshState()
-                let localPath = offlineStore.isDownloaded ? offlineStore.modelURL.path : nil
+                var localPath: String? = nil
+                if cfg.mode == .offline {
+                    let offlineStore = OfflineModelStore.shared
+                    offlineStore.refreshState()
+                    localPath = offlineStore.isDownloaded ? offlineStore.modelURL.path : nil
+                }
 
                 // If the user is still inside Skydive and named a known app in their natural sentence, open it first
                 if !self.leftApp {
