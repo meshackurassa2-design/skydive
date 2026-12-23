@@ -841,6 +841,32 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         return exact.first ?? candidates.sorted { $0.y < $1.y }.first
     }
 
+    private static func pickContactMatch(
+        candidates: [ScreenElement],
+        target: String,
+        firstToken: String
+    ) -> ScreenElement? {
+        let sorted = candidates.sorted { $0.y < $1.y }
+        if let exact = sorted.first(where: { $0.text.lowercased() == target }) {
+            return exact
+        }
+        if let prefix = sorted.first(where: { $0.text.lowercased().hasPrefix(target) }) {
+            return prefix
+        }
+        if let contains = sorted.first(where: { $0.text.lowercased().contains(target) }) {
+            return contains
+        }
+        if firstToken.count >= 3,
+           let tokPrefix = sorted.first(where: { $0.text.lowercased().hasPrefix(firstToken) }) {
+            return tokPrefix
+        }
+        if firstToken.count >= 4,
+           let tokContains = sorted.first(where: { $0.text.lowercased().contains(firstToken) }) {
+            return tokContains
+        }
+        return nil
+    }
+
     /// Handles "send" / "cancel" after a message is prepared, or the dictated text after a chat opens.
     private func handlePendingMessage(_ spoken: String, model: ProbeModel) async throws -> Bool {
         if let pending = pendingSend {
@@ -949,11 +975,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             return true
         }
 
-        let hit = candidates.first(where: { $0.text.lowercased() == target })
-            ?? candidates.filter({ $0.text.lowercased().hasPrefix(target) }).sorted(by: { $0.y < $1.y }).first
-            ?? candidates.filter({ $0.text.lowercased().contains(target) }).sorted(by: { $0.y < $1.y }).first
-            ?? candidates.filter({ firstToken.count >= 3 && $0.text.lowercased().hasPrefix(firstToken) }).sorted(by: { $0.y < $1.y }).first
-            ?? candidates.filter({ firstToken.count >= 4 && $0.text.lowercased().contains(firstToken) }).sorted(by: { $0.y < $1.y }).first
+        let hit = Self.pickContactMatch(candidates: candidates, target: target, firstToken: firstToken)
 
         guard let hit else {
             publishReply("I couldn’t find \(intent.name) in \(app.displayName).", kind: .help)
