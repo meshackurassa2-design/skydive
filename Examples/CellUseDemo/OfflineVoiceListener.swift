@@ -361,7 +361,7 @@ private func startRecognitionNonisolated(
         }
         let myCycle = cycleID
         silenceTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(680)) } catch { return }
             guard let self, self.running, self.cycleID == myCycle else { return }
             self.flushCurrentSegment()
             // Start a clean recognizer for the next command so old text never piles up.

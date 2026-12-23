@@ -13,8 +13,12 @@ struct MessageIntent: Sendable, Equatable {
     let business: Bool
 
     private static let patterns: [String] = [
+        // English & Swahili messaging patterns:
         // send (a) (whatsapp) message to NAME saying TEXT | send message to NAME
         #"^(?:please |can you |could you )?(?:send|write)(?: an?)?(?: whatsapp| new| quick)? (?:message|text|msg|sms)(?: to)? (.+?)(?:,? (?:saying|that says|which says|that|and say|and tell (?:him|her|them)|telling (?:him|her|them)|say|:) (.+))?$"#,
+        // Swahili: mtumie ujumbe NAME sema TEXT | tuma meseji kwa NAME sema TEXT | mwandikie NAME TEXT
+        #"^(?:tafadhali )?(?:mtumie|tuma) (?:ujumbe|meseji|message|sms)(?: kwa)? (.+?)(?:,? (?:sema|useme|kuwa|kwamba|andika|:) (.+))?$"#,
+        #"^(?:tafadhali )?mwandikie (.+?)(?:,? (?:ujumbe |meseji )?(?:sema|kuwa|kwamba|:) (.+))$"#,
         // message / text / whatsapp NAME saying TEXT
         #"^(?:please )?(?:message|text|whatsapp) (.+?),? (?:saying|that says|that|and say|say|:) (.+)$"#,
         // tell NAME that TEXT
@@ -33,7 +37,8 @@ struct MessageIntent: Sendable, Equatable {
         let isBusiness = lower.contains("wa business") || lower.contains("whatsapp business")
         for suffix in [
             " on whatsapp business", " in whatsapp business", " on wa business", " in wa business",
-            " on whatsapp", " in whatsapp", " via whatsapp", " using whatsapp", " through whatsapp"
+            " on whatsapp", " in whatsapp", " via whatsapp", " using whatsapp", " through whatsapp",
+            " kwenye whatsapp", " kwa whatsapp", " kwenye wa business"
         ] {
             s = s.replacingOccurrences(of: suffix, with: "", options: .caseInsensitive)
         }

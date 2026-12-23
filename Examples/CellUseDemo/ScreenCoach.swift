@@ -17,19 +17,25 @@ enum ScreenCoach {
         let s = spoken.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?")))
         let low = s.lowercased()
 
-        // "explain this screen", "explain this", "what does this mean"
-        if low.hasPrefix("explain this") || low == "explain screen" || low.hasPrefix("what does this mean") || low.hasPrefix("summarize this screen") || low.hasPrefix("summarise this screen") {
-            let lang = low.contains("swahili") ? "Swahili" : (low.contains("english") ? "simple English" : defaultLanguage)
+        // "explain this screen", "explain this", "what does this mean" (English & Swahili)
+        if low.hasPrefix("explain this") || low == "explain screen" || low.hasPrefix("what does this mean") || low.hasPrefix("summarize this screen") || low.hasPrefix("summarise this screen") || low.hasPrefix("elezea hii") || low.hasPrefix("nielezee hii") || low.hasPrefix("maana yake nini") {
+            let lang = (low.contains("swahili") || low.contains("kiswahili") || low.hasPrefix("elezea") || low.hasPrefix("nielezee") || low.hasPrefix("maana"))
+                ? "Swahili"
+                : (low.contains("english") ? "simple English" : defaultLanguage)
             return .explainScreen(language: lang)
         }
 
-        // "translate this to swahili" / "translate screen to english"
-        if low.hasPrefix("translate this to ") || low.hasPrefix("translate screen to ") {
-            let prefix = low.hasPrefix("translate this to ") ? "translate this to " : "translate screen to "
-            let lang = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !lang.isEmpty { return .translateScreen(targetLanguage: lang) }
+        // "translate this to swahili" / "tafsiri hii kwa kiswahili"
+        if low.hasPrefix("translate this to ") || low.hasPrefix("translate screen to ") || low.hasPrefix("tafsiri hii kwa ") || low.hasPrefix("tafsiri kwa ") {
+            let prefixes = ["translate this to ", "translate screen to ", "tafsiri hii kwa ", "tafsiri kwa "]
+            if let p = prefixes.first(where: { low.hasPrefix($0) }) {
+                var lang = String(s.dropFirst(p.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if lang.lowercased() == "kiswahili" { lang = "Swahili" }
+                if lang.lowercased() == "kiingereza" { lang = "English" }
+                if !lang.isEmpty { return .translateScreen(targetLanguage: lang) }
+            }
         }
-        if low == "translate this" || low == "translate this screen" || low == "translate screen" {
+        if ["translate this", "translate this screen", "translate screen", "tafsiri hii", "tafsiri skrini"].contains(low) {
             return .translateScreen(targetLanguage: defaultLanguage)
         }
 
@@ -45,8 +51,8 @@ enum ScreenCoach {
             }
         }
 
-        // "correct my english: ..." / "fix my sentence ..."
-        for prefix in ["correct my english ", "correct my sentence ", "fix my english ", "fix my sentence ", "how do i say better "] {
+        // "correct my english: ..." / "fix my sentence ..." / "sahihisha kiingereza changu ..."
+        for prefix in ["correct my english ", "correct my sentence ", "fix my english ", "fix my sentence ", "how do i say better ", "sahihisha kiingereza changu ", "sahihisha sentensi yangu "] {
             if low.hasPrefix(prefix) {
                 let body = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ":")))
                 if body.count >= 3 { return .correctEnglish(sentence: body) }
@@ -98,9 +104,13 @@ enum ScreenCoach {
         if let cgImage, let b64 = ScreenOCRScanner.encodeJPEG(cgImage) {
             parts.append(["inline_data": ["mime_type": "image/jpeg", "data": b64]])
         }
+        var genConfig: [String: Any] = ["temperature": 0.2, "maxOutputTokens": 180]
+        if chosen.contains("gemini-3") && chosen.contains("flash") {
+            genConfig["thinkingConfig"] = ["thinkingLevel": "minimal"]
+        }
         let payload: [String: Any] = [
             "contents": [["role": "user", "parts": parts]],
-            "generationConfig": ["temperature": 0.2, "maxOutputTokens": 180]
+            "generationConfig": genConfig
         ]
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.httpMethod = "POST"
@@ -151,3 +161,4 @@ enum ScreenCoach {
         return out.isEmpty ? nil : out
     }
 }
+

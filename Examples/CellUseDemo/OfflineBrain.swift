@@ -264,7 +264,7 @@ enum ScreenOCRScanner {
         }.joined(separator: "\n")
     }
 
-    static func encodeJPEG(_ cgImage: CGImage, maxWidth: CGFloat = 720) -> String? {
+    static func encodeJPEG(_ cgImage: CGImage, maxWidth: CGFloat = 720, quality: CGFloat = 0.60) -> String? {
         let w = CGFloat(cgImage.width)
         let h = CGFloat(cgImage.height)
         guard w > 0, h > 0 else { return nil }
@@ -276,7 +276,7 @@ enum ScreenOCRScanner {
         let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
             UIImage(cgImage: cgImage).draw(in: CGRect(origin: .zero, size: targetSize))
         }
-        return rendered.jpegData(compressionQuality: 0.60)?.base64EncodedString()
+        return rendered.jpegData(compressionQuality: quality)?.base64EncodedString()
     }
 }
 
@@ -306,11 +306,14 @@ enum FastPathPlanner {
         let cleaned = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
 
-        // Split compound instructions like "open settings and tap battery" or "scroll down then tap general"
+        // Split compound instructions (English & Swahili) like "open settings and tap battery" or "fungua whatsapp halafu gusa chats"
         let normalized = cleaned
             .replacingOccurrences(of: ", then ", with: " || ")
             .replacingOccurrences(of: " and then ", with: " || ", options: .caseInsensitive)
             .replacingOccurrences(of: " then ", with: " || ", options: .caseInsensitive)
+            .replacingOccurrences(of: " halafu ", with: " || ", options: .caseInsensitive)
+            .replacingOccurrences(of: " kisha ", with: " || ", options: .caseInsensitive)
+            .replacingOccurrences(of: " alafu ", with: " || ", options: .caseInsensitive)
             .replacingOccurrences(of: ", ", with: " || ")
 
         var clauses: [String] = []
@@ -328,14 +331,19 @@ enum FastPathPlanner {
     }
 
     private static func splitOnActionAnd(_ text: String) -> [String] {
-        let verbs = ["open ", "launch ", "tap ", "click ", "press ", "select ", "scroll ", "swipe ", "type ", "write ", "enter ", "go "]
+        let verbs = [
+            "open ", "launch ", "tap ", "click ", "press ", "select ", "scroll ", "swipe ", "type ", "write ", "enter ", "go ",
+            "fungua ", "gusa ", "bonyeza ", "shuka ", "panda ", "andika ", "rudi ", "nenda "
+        ]
         let lower = text.lowercased()
-        for verb in verbs {
-            if let range = lower.range(of: " and " + verb) {
-                let first = String(text[..<range.lowerBound])
-                let restStart = text.index(range.lowerBound, offsetBy: 5)
-                let rest = String(text[restStart...])
-                return [first] + splitOnActionAnd(rest)
+        for sep in [" and ", " na "] {
+            for verb in verbs {
+                if let range = lower.range(of: sep + verb) {
+                    let first = String(text[..<range.lowerBound])
+                    let restStart = text.index(range.lowerBound, offsetBy: sep.count)
+                    let rest = String(text[restStart...])
+                    return [first] + splitOnActionAnd(rest)
+                }
             }
         }
         return [text]
@@ -346,25 +354,25 @@ enum FastPathPlanner {
         let low = raw.lowercased()
         guard !low.isEmpty else { return nil }
 
-        if ["stop session", "end session", "hang up", "stop listening"].contains(low) {
+        if ["stop session", "end session", "hang up", "stop listening", "acha", "simama", "maliza", "funga skydive"].contains(low) {
             return .stopSession
         }
-        if ["go home", "home", "home screen", "go to home screen", "close app"].contains(low) {
+        if ["go home", "home", "home screen", "go to home screen", "close app", "nyumbani", "nenda nyumbani", "funga app"].contains(low) {
             return .home
         }
-        if ["go back", "navigate back", "back"].contains(low) {
+        if ["go back", "navigate back", "back", "rudi", "rudi nyuma"].contains(low) {
             return .goBack
         }
-        if ["read screen", "what is on my screen", "what's on my screen", "whats on my screen", "describe screen", "read this"].contains(low) {
+        if ["read screen", "what is on my screen", "what's on my screen", "whats on my screen", "describe screen", "read this", "soma skrini", "soma hii"].contains(low) {
             return .readScreen
         }
-        if ["press enter", "tap searchkey", "hit enter", "submit", "press return"].contains(low) {
+        if ["press enter", "tap searchkey", "hit enter", "submit", "press return", "bonyeza enter", "tafuta sasa"].contains(low) {
             return .pressEnter
         }
-        if low == "scroll down" || low == "move down" || low == "page down" {
+        if ["scroll down", "move down", "page down", "shuka", "shuka chini", "teremka", "teremka chini"].contains(low) {
             return .scrollDown(0.38)
         }
-        if low == "scroll up" || low == "move up" || low == "page up" {
+        if ["scroll up", "move up", "page up", "panda", "panda juu", "rudi juu"].contains(low) {
             return .scrollUp(0.38)
         }
         if low == "scroll way down" || low == "scroll far down" {
@@ -373,18 +381,18 @@ enum FastPathPlanner {
         if low == "scroll way up" || low == "scroll far up" {
             return .scrollUp(0.64)
         }
-        if low == "swipe left" || low == "next page" {
+        if low == "swipe left" || low == "next page" || low == "sogeza kushoto" {
             return .swipeLeft
         }
-        if low == "swipe right" || low == "previous page" {
+        if low == "swipe right" || low == "previous page" || low == "sogeza kulia" {
             return .swipeRight
         }
 
-        for prefix in ["open ", "launch ", "start ", "go to "] {
+        for prefix in ["open ", "launch ", "start ", "go to ", "fungua ", "nenda kwenye ", "nenda "] {
             if low.hasPrefix(prefix) {
                 let target = String(raw.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !target.isEmpty else { return nil }
-                if target.lowercased() == "home" || target.lowercased() == "home screen" { return .home }
+                if ["home", "home screen", "nyumbani"].contains(target.lowercased()) { return .home }
                 if let known = QuickLaunch.matchAppName(target) {
                     return .openKnownApp(known)
                 }
@@ -392,17 +400,17 @@ enum FastPathPlanner {
             }
         }
 
-        for prefix in ["tap on ", "tap ", "click on ", "click ", "select ", "choose ", "press "] {
+        for prefix in ["tap on ", "tap ", "click on ", "click ", "select ", "choose ", "press ", "gusa ", "bonyeza ", "chagua "] {
             if low.hasPrefix(prefix) {
                 let label = String(raw.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !label.isEmpty else { return nil }
-                if label.lowercased() == "home" { return .home }
+                if label.lowercased() == "home" || label.lowercased() == "nyumbani" { return .home }
                 if label.lowercased() == "enter" || label.lowercased() == "return" { return .pressEnter }
                 return .tapLabel(label)
             }
         }
 
-        for prefix in ["type ", "write ", "enter ", "input "] {
+        for prefix in ["type ", "write ", "enter ", "input ", "andika "] {
             if low.hasPrefix(prefix) {
                 let value = String(raw.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
                 guard !value.isEmpty else { return nil }
@@ -429,7 +437,8 @@ struct BrainDecisionDTO: Decodable, Sendable {
 
 enum BrainInference {
     static let systemPrompt = """
-    You are Skydive, an autonomous iPhone agent controlling the user's screen step by step.
+    You are Skydive, a fast autonomous iPhone agent controlling the user's screen step by step.
+    You fully understand English, Swahili (Kiswahili), and mixed Swanglish. When using "reply", respond in the user's preferred language from their profile (or match the language they spoke).
     You receive the user's goal, scratchpad memory (facts saved earlier in this task), user profile summary, previous steps (marked [NO_CHANGE] if the screen did not change), the screenshot image, and visible OCR elements [id] "label" at (x, y) in 0..1 coordinates from top-left.
     Output ONLY a single compact JSON object choosing the NEXT single step:
     - Tap a listed OCR element: {"action":"tap_id","id":3}
@@ -648,7 +657,8 @@ enum BrainInference {
             throw GlideError("Invalid Gemini model name in Settings.")
         }
         var parts: [[String: Any]] = [["text": userText]]
-        if let jpegBase64 = ScreenOCRScanner.encodeJPEG(cgImage) {
+        // Compact 480px JPEG cuts upload latency & token count dramatically while keeping UI buttons sharp.
+        if let jpegBase64 = ScreenOCRScanner.encodeJPEG(cgImage, maxWidth: 480, quality: 0.45) {
             parts.append([
                 "inline_data": [
                     "mime_type": "image/jpeg",
@@ -656,14 +666,19 @@ enum BrainInference {
                 ]
             ])
         }
+        var genConfig: [String: Any] = [
+            "temperature": 0.1,
+            "maxOutputTokens": 180,
+            "responseMimeType": "application/json"
+        ]
+        // Live-benchmarked: thinkingLevel="minimal" speeds up Gemini 3.5 Flash Lite from ~3966ms to ~518ms (7.6x faster)!
+        if chosen.contains("gemini-3") && chosen.contains("flash") {
+            genConfig["thinkingConfig"] = ["thinkingLevel": "minimal"]
+        }
         let payload: [String: Any] = [
             "system_instruction": ["parts": [["text": systemPrompt]]],
             "contents": [["role": "user", "parts": parts]],
-            "generationConfig": [
-                "temperature": 0.1,
-                "maxOutputTokens": 256,
-                "responseMimeType": "application/json"
-            ]
+            "generationConfig": genConfig
         ]
         var req = URLRequest(url: endpoint, timeoutInterval: 22)
         req.httpMethod = "POST"

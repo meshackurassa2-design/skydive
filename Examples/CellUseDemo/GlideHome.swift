@@ -441,10 +441,9 @@ private struct SkydiveSettings: View {
                             .buttonStyle(.bordered).controlSize(.small)
                         }
                         Picker("Model", selection: $engine.geminiModel) {
-                            Text("Gemini 3.5 Flash Lite (Fastest)").tag("gemini-3.5-flash-lite")
+                            Text("Gemini 3.5 Flash Lite (0.5s — Fastest)").tag("gemini-3.5-flash-lite")
                             Text("Gemini 3.5 Flash (Balanced)").tag("gemini-3.5-flash")
                             Text("Gemini 3.8 Flash (Smartest)").tag("gemini-3.8-flash")
-                            Text("Gemini 3.1 Pro (Best Reasoning)").tag("gemini-3.1-pro-preview")
                         }
                         if !engine.geminiKey.isEmpty {
                             Label("Key saved in Keychain", systemImage: "checkmark.seal.fill")

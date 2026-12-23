@@ -553,7 +553,15 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 let cfg = SkydiveEngineConfig.shared
                 let vc = VoiceCorrections.shared
                 var text = rawSpoken
-                if vc.aiTranscribeEnabled, let wavData, (cfg.mode == .gemini || cfg.mode == .groq) {
+                let localCorrected = vc.apply(to: rawSpoken)
+                let alreadyClearCommand =
+                    MessageIntent.parse(localCorrected) != nil ||
+                    SearchPlayIntent.parse(localCorrected) != nil ||
+                    FastPathPlanner.parseDirectSteps(localCorrected) != nil
+                // Skip the extra transcribe round-trip when Apple Speech already nailed a clear direct command!
+                let isSwahiliLocale = vc.localePreset == .swTZ || vc.localePreset == .swKE
+                let needAITranscribe = vc.aiTranscribeEnabled && (!alreadyClearCommand || isSwahiliLocale)
+                if needAITranscribe, let wavData, (cfg.mode == .gemini || cfg.mode == .groq) {
                     if let better = await AudioTranscriber.transcribe(wavData: wavData, mode: cfg.mode, apiKey: cfg.activeAPIKey) {
                         text = better
                     }

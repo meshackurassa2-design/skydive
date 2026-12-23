@@ -12,17 +12,23 @@ struct SearchPlayIntent: Sendable, Equatable {
     let isPlay: Bool
 
     private static let patterns: [(regex: String, appGroup: Int?, queryGroup: Int, isPlay: Bool)] = [
-        // open APP and play/search (for) QUERY
+        // open APP and play/search (for) QUERY (English & Swahili)
         (#"^(?:please )?(?:open|launch|go to) (.+?) (?:and|then) (?:play|listen to) (.+)$"#, 1, 2, true),
         (#"^(?:please )?(?:open|launch|go to) (.+?) (?:and|then) (?:search(?: for)?|find|look up|open) (.+)$"#, 1, 2, false),
-        // play QUERY on/in APP
+        (#"^(?:tafadhali )?fungua (.+?) (?:halafu|kisha|alafu|na) (?:weka|cheza|piga) (?:wimbo wa |nyimbo ya )?(.+)$"#, 1, 2, true),
+        (#"^(?:tafadhali )?fungua (.+?) (?:halafu|kisha|alafu|na) (?:tafuta|fungua) (.+)$"#, 1, 2, false),
+        // play QUERY on/in APP (English & Swahili)
         (#"^(?:please )?(?:play|listen to) (.+?) (?:on|in|using|via) (.+)$"#, 2, 1, true),
-        // search (for) QUERY on/in APP
+        (#"^(?:tafadhali )?(?:weka|cheza|piga) (?:wimbo wa |nyimbo ya )?(.+?) (?:kwenye|katika|kwa) (.+)$"#, 2, 1, true),
+        // search (for) QUERY on/in APP (English & Swahili)
         (#"^(?:please )?(?:search(?: for)?|find|look up) (.+?) (?:on|in|using|via) (.+)$"#, 2, 1, false),
+        (#"^(?:tafadhali )?tafuta (.+?) (?:kwenye|katika|kwa) (.+)$"#, 2, 1, false),
         // play QUERY (current app)
         (#"^(?:please )?play (.+)$"#, nil, 1, true),
+        (#"^(?:tafadhali )?(?:weka|cheza|piga) (?:wimbo wa |nyimbo ya )?(.+)$"#, nil, 1, true),
         // search (for) QUERY (current app)
         (#"^(?:please )?(?:search(?: for)?|find|look up) (.+)$"#, nil, 1, false),
+        (#"^(?:tafadhali )?tafuta (.+)$"#, nil, 1, false),
     ]
 
     static func parse(_ spoken: String) -> SearchPlayIntent? {
@@ -67,3 +73,4 @@ struct SearchPlayIntent: Sendable, Equatable {
         return q
     }
 }
+
