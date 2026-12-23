@@ -217,6 +217,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     @ObservationIgnored private var localMode = false
     @ObservationIgnored private var voiceListener: OfflineVoiceListener?
     @ObservationIgnored private let replySpeaker = ReplySpeaker()
+    /// A WhatsApp message typed and waiting for the user to say "send".
+    @ObservationIgnored private var pendingSend: (name: String, text: String, at: Date)?
+    /// A WhatsApp chat opened and waiting for the user to dictate the message.
+    @ObservationIgnored private var pendingCompose: (name: String, at: Date)?
     @ObservationIgnored private var actionWorker: Task<Void,Never>?
     private var armed = false
     var streaming: Bool { connected && armed }
@@ -678,14 +682,38 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             let safeName = String(name.unicodeScalars.filter { $0.isASCII && $0.value >= 32 }.prefix(28))
             if !safeName.isEmpty {
                 try await deliverLocalAction(.typeText(safeName), model: model)
-                try await Task.sleep(for: .milliseconds(550), clock: .continuous)
+                try await Task.sleep(for: .milliseconds(900), clock: .continuous)
+                let typedAt = Date()
+                let target = safeName.lowercased()
                 if let frame = await waitForFreshLocalFrame(model) {
                     let els = await ScreenOCRScanner.scan(frame.image)
-                    if let hit = els.first(where: { $0.y > 0.16 && $0.y < 0.55 && $0.text.lowercased().contains(safeName.lowercased()) }) {
+                    // 1) The keyboard's Go/Open key launches Spotlight's top hit (most reliable).
+                    let labelHit = Self.spotlightLabel(target, in: els)
+                    if let key = els.last(where: {
+                        $0.y > 0.55 && ["go", "open", "search", "return"].contains($0.text.lowercased())
+                    }) {
+                        try await deliverLocalAction(.tap(x: key.x, y: key.y), model: model)
+                    } else if let hit = labelHit {
+                        // 2) Otherwise tap the app's label (exact name first), skipping the search field.
                         try await deliverLocalAction(.tap(x: hit.x, y: hit.y), model: model)
+                    } else {
+                        // 3) Fall back to the Return key position.
+                        try await deliverLocalAction(.tap(x: 0.88, y: 0.90), model: model)
+                    }
+                    try await Task.sleep(for: .milliseconds(900), clock: .continuous)
+                    // Verify: if the keyboard is still showing, we're still in Spotlight — tap the top result.
+                    if let after = await waitForFreshLocalFrame(model, after: typedAt) {
+                        let now = await ScreenOCRScanner.scan(after.image)
+                        let keyboardVisible = now.contains { $0.y > 0.6 && ["space", "go", "return", "search"].contains($0.text.lowercased()) }
+                        if keyboardVisible,
+                           let hit = now.filter({ $0.y > 0.08 && $0.y < 0.7 && $0.text.lowercased() == target }).sorted(by: { $0.y < $1.y }).last {
+                            try await deliverLocalAction(.tap(x: hit.x, y: hit.y), model: model)
+                            try await Task.sleep(for: .milliseconds(700), clock: .continuous)
+                        }
                     }
                 }
             }
+            lastAction = Date()
             return "spotlight(\(name))"
 
         case .tapLabel(let query):
@@ -714,7 +742,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             return String(format: "tap(%.2f,%.2f)", x, y)
 
         case .typeText(let raw):
-            let ascii = String(raw.unicodeScalars.filter { $0.isASCII && $0.value >= 32 }.prefix(64))
+            let normalizedText = raw
+                .replacingOccurrences(of: "’", with: "'")
+                .replacingOccurrences(of: "‘", with: "'")
+                .replacingOccurrences(of: "“", with: "\"")
+                .replacingOccurrences(of: "”", with: "\"")
+                .replacingOccurrences(of: "…", with: "...")
+            let ascii = String(normalizedText.unicodeScalars.filter { $0.isASCII && $0.value >= 32 }.prefix(160))
             guard !ascii.isEmpty else {
                 publishReply("Only printable English/ASCII characters can be typed directly.", kind: .help)
                 return "skip_type"
@@ -794,6 +828,142 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         }
     }
 
+    // MARK: - WhatsApp messaging
+
+    /// Picks the Spotlight result label for an app, skipping the search field itself.
+    private static func spotlightLabel(_ target: String, in els: [ScreenElement]) -> ScreenElement? {
+        let candidates = els.filter { $0.y > 0.08 && $0.y < 0.92 && $0.text.lowercased().contains(target) }
+        let exact = candidates.filter { $0.text.lowercased() == target }
+        if exact.count > 1 {
+            // One of them is the search field; prefer the one nearest the top (Top Hit / Suggestions).
+            return exact.sorted { $0.y < $1.y }.first
+        }
+        return exact.first ?? candidates.sorted { $0.y < $1.y }.first
+    }
+
+    /// Handles "send" / "cancel" after a message is prepared, or the dictated text after a chat opens.
+    private func handlePendingMessage(_ spoken: String, model: ProbeModel) async throws -> Bool {
+        if let pending = pendingSend {
+            pendingSend = nil
+            guard Date().timeIntervalSince(pending.at) < 90 else { return false }
+            if MessageIntent.isConfirm(spoken) {
+                try await tapWhatsAppSend(typed: pending.text, model: model)
+                publishReply("Sent to \(pending.name).", kind: .done)
+                return true
+            }
+            if MessageIntent.isCancel(spoken) {
+                publishReply("Okay, I didn’t send it. The text is still in the box.", kind: .reply)
+                return true
+            }
+            return false
+        }
+        if let compose = pendingCompose {
+            pendingCompose = nil
+            guard Date().timeIntervalSince(compose.at) < 90 else { return false }
+            if MessageIntent.isCancel(spoken) {
+                publishReply("Okay.", kind: .reply)
+                return true
+            }
+            // A real command ("open YouTube") is not message text.
+            if FastPathPlanner.parseDirectSteps(spoken) != nil || MessageIntent.parse(spoken) != nil { return false }
+            try await composeWhatsApp(spoken, to: compose.name, model: model)
+            return true
+        }
+        return false
+    }
+
+    /// Opens WhatsApp, finds the contact through WhatsApp search and opens the chat.
+    private func runWhatsAppMessage(_ intent: MessageIntent, model: ProbeModel) async throws {
+        _ = try await executeLocalStep(.openKnownApp(.whatsapp), model: model)
+        try await Task.sleep(for: .milliseconds(900), clock: .continuous)
+
+        guard var frame = await waitForFreshLocalFrame(model, after: lastAction) else {
+            publishReply("WhatsApp didn’t open.", kind: .help)
+            return
+        }
+        var els = await ScreenOCRScanner.scan(frame.image)
+
+        // If a chat is already open, go back to the chat list via the Chats tab or Back.
+        if !els.contains(where: { $0.y < 0.45 && $0.text.lowercased().contains("search") }) {
+            if let tab = els.last(where: { $0.y > 0.85 && $0.text.lowercased() == "chats" }) {
+                try await deliverLocalAction(.tap(x: tab.x, y: tab.y), model: model)
+            } else {
+                _ = try await executeLocalStep(.goBack, model: model)
+            }
+            try await Task.sleep(for: .milliseconds(700), clock: .continuous)
+            if let f = await waitForFreshLocalFrame(model, after: lastAction) {
+                frame = f
+                els = await ScreenOCRScanner.scan(frame.image)
+            }
+        }
+
+        guard let search = els.first(where: { $0.y < 0.45 && $0.text.lowercased().contains("search") }) else {
+            publishReply("I couldn’t find WhatsApp’s search bar.", kind: .help)
+            return
+        }
+        try await deliverLocalAction(.tap(x: search.x, y: search.y), model: model)
+        try await Task.sleep(for: .milliseconds(800), clock: .continuous)
+        _ = try await executeLocalStep(.typeText(intent.name), model: model)
+        let typedAt = Date()
+        try await Task.sleep(for: .milliseconds(1300), clock: .continuous)
+
+        guard let results = await waitForFreshLocalFrame(model, after: typedAt) else {
+            publishReply("WhatsApp search didn’t load.", kind: .help)
+            return
+        }
+        let found = await ScreenOCRScanner.scan(results.image)
+        let target = intent.name.lowercased()
+        let headers: Set<String> = ["chats", "contacts", "messages", "other contacts", "meta ai", "cancel", "search"]
+        // The search field itself shows the typed name near the top; skip anything at/above it.
+        let fieldY = found.filter { $0.text.lowercased() == target }.map(\.y).min() ?? 0.12
+        let matches = found.filter {
+            let t = $0.text.lowercased()
+            return $0.y > fieldY + 0.03 && $0.y < 0.88 && t.contains(target) && !headers.contains(t)
+        }
+        let exact = matches.first { $0.text.lowercased() == target }
+        guard let hit = exact ?? matches.sorted(by: { $0.y < $1.y }).first else {
+            publishReply("I couldn’t find \(intent.name) in WhatsApp.", kind: .help)
+            return
+        }
+        let contactName = hit.text
+        try await deliverLocalAction(.tap(x: hit.x, y: hit.y), model: model)
+        try await Task.sleep(for: .milliseconds(1100), clock: .continuous)
+
+        if let text = intent.text {
+            try await composeWhatsApp(text, to: contactName, model: model)
+        } else {
+            pendingCompose = (contactName, Date())
+            publishReply("\(contactName)’s chat is open. What should I say?", kind: .reply)
+        }
+    }
+
+    /// Types the message into the open chat and asks for confirmation before sending.
+    private func composeWhatsApp(_ text: String, to name: String, model: ProbeModel) async throws {
+        // Message box sits at the bottom of the chat when the keyboard is closed.
+        try await deliverLocalAction(.tap(x: 0.45, y: 0.935), model: model)
+        try await Task.sleep(for: .milliseconds(700), clock: .continuous)
+        _ = try await executeLocalStep(.typeText(text), model: model)
+        pendingSend = (name, text, Date())
+        publishReply("Ready for \(name): “\(String(text.prefix(80)))”. Say “send” to send it, or “cancel”.", kind: .reply)
+    }
+
+    /// The send arrow sits at the right end of the row that contains the typed text.
+    private func tapWhatsAppSend(typed: String, model: ProbeModel) async throws {
+        let probe = String(typed.prefix(14)).lowercased()
+        var rowY = 0.56
+        if let frame = await waitForFreshLocalFrame(model) {
+            let els = await ScreenOCRScanner.scan(frame.image)
+            if let row = els.filter({ $0.y > 0.3 && $0.text.lowercased().contains(probe) }).max(by: { $0.y < $1.y }) {
+                rowY = row.y
+            } else if let space = els.first(where: { $0.text.lowercased() == "space" }) {
+                // Fallback: input bar is just above the keyboard.
+                rowY = max(0.3, space.y - 0.30)
+            }
+        }
+        try await deliverLocalAction(.tap(x: 0.93, y: rowY), model: model)
+        try await Task.sleep(for: .milliseconds(500), clock: .continuous)
+    }
+
     private func handleLocalUtterance(_ spoken: String, model: ProbeModel) {
         guard streaming else { return }
         actionWorker?.cancel()
@@ -801,6 +971,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             guard let self, self.streaming else { return }
             self.publishReply("“\(String(spoken.prefix(46)))”", kind: .progress)
             do {
+                if try await self.handlePendingMessage(spoken, model: model) { return }
+                if let intent = MessageIntent.parse(spoken) {
+                    try await self.runWhatsAppMessage(intent, model: model)
+                    return
+                }
                 if let directSteps = FastPathPlanner.parseDirectSteps(spoken) {
                     for step in directSteps {
                         try Task.checkCancellation()
@@ -818,9 +993,15 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 // If the user is still inside Skydive and named a known app in their natural sentence, open it first
                 if !self.leftApp {
                     let lower = spoken.lowercased()
-                    if let matchedApp = QuickLaunch.allCases.first(where: {
-                        $0 != .routine && lower.contains($0.displayName.lowercased())
-                    }) {
+                    // Whole-word match, longest name first ("Google Maps" before "Google"; never "x" inside "next").
+                    let words = " " + lower.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ") + " "
+                    if let matchedApp = QuickLaunch.allCases
+                        .filter({ $0 != .routine && $0.displayName.count > 1 })
+                        .sorted(by: { $0.displayName.count > $1.displayName.count })
+                        .first(where: { app in
+                            let name = app.displayName.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
+                            return words.contains(" " + name + " ")
+                        }) {
                         _ = try await self.executeLocalStep(.openKnownApp(matchedApp), model: model)
                     } else if lower.contains("open ") || lower.contains("tap ") || lower.contains("scroll") {
                         _ = try await self.executeLocalStep(.home, model: model)
@@ -828,7 +1009,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
 
                 var history: [String] = []
-                for _ in 0..<7 {
+                let maxSteps = cfg.mode == .offline ? 6 : 12
+                for _ in 0..<maxSteps {
                     try Task.checkCancellation()
                     guard self.streaming else { return }
                     let cutoff = history.isEmpty ? Date.distantPast : self.lastAction

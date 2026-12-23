@@ -41,3 +41,4 @@ struct VoicePicker: View {
         voiceID.isEmpty ? (ReplySpeaker.defaultVoice?.identifier ?? "") : voiceID
     }
 }
+

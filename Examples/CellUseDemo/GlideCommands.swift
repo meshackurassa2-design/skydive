@@ -239,6 +239,13 @@ enum QuickLaunch: String, CaseIterable, Sendable {
     case whatsapp = "app_whatsapp", youtube = "app_youtube", instagram = "app_instagram"
     case tiktok = "app_tiktok", telegram = "app_telegram", twitter = "app_twitter"
     case contacts = "app_contacts"
+    case boomplay = "app_boomplay", audiomack = "app_audiomack", facebook = "app_facebook"
+    case messenger = "app_messenger", snapchat = "app_snapchat", gmail = "app_gmail"
+    case chrome = "app_chrome", netflix = "app_netflix", googleMaps = "app_googlemaps"
+    case mpesa = "app_mpesa", airtel = "app_airtel", uber = "app_uber", bolt = "app_bolt"
+    case capcut = "app_capcut", truecaller = "app_truecaller", threads = "app_threads"
+    case linkedin = "app_linkedin", zoom = "app_zoom", google = "app_google"
+    case shazam = "app_shazam", chatgpt = "app_chatgpt", boomplayLite = "app_boomplaylite"
 
     var pairedTarget: UInt32? {
         switch self {
@@ -268,6 +275,28 @@ enum QuickLaunch: String, CaseIterable, Sendable {
         case .telegram: 24
         case .twitter: 25
         case .contacts: 26
+        case .boomplay: 27
+        case .audiomack: 28
+        case .facebook: 29
+        case .messenger: 30
+        case .snapchat: 31
+        case .gmail: 32
+        case .chrome: 33
+        case .netflix: 34
+        case .googleMaps: 35
+        case .mpesa: 36
+        case .airtel: 37
+        case .uber: 38
+        case .bolt: 39
+        case .capcut: 40
+        case .truecaller: 41
+        case .threads: 42
+        case .linkedin: 43
+        case .zoom: 44
+        case .google: 45
+        case .shazam: 46
+        case .chatgpt: 47
+        case .boomplayLite: 48
         case .routine: nil
         }
     }
@@ -300,6 +329,28 @@ enum QuickLaunch: String, CaseIterable, Sendable {
         case .telegram: "Telegram"
         case .twitter: "X"
         case .contacts: "Contacts"
+        case .boomplay: "Boomplay"
+        case .audiomack: "Audiomack"
+        case .facebook: "Facebook"
+        case .messenger: "Messenger"
+        case .snapchat: "Snapchat"
+        case .gmail: "Gmail"
+        case .chrome: "Chrome"
+        case .netflix: "Netflix"
+        case .googleMaps: "Google Maps"
+        case .mpesa: "M-Pesa"
+        case .airtel: "My Airtel"
+        case .uber: "Uber"
+        case .bolt: "Bolt"
+        case .capcut: "CapCut"
+        case .truecaller: "Truecaller"
+        case .threads: "Threads"
+        case .linkedin: "LinkedIn"
+        case .zoom: "Zoom"
+        case .google: "Google"
+        case .shazam: "Shazam"
+        case .chatgpt: "ChatGPT"
+        case .boomplayLite: "Boomplay Lite"
         case .routine: "Skydive Alarms"
         }
     }
@@ -337,6 +388,28 @@ enum QuickLaunch: String, CaseIterable, Sendable {
         case "telegram": return .telegram
         case "x", "twitter": return .twitter
         case "contacts", "contact", "address book": return .contacts
+        case "boomplay", "boom play", "bomplay", "boomplay music": return .boomplay
+        case "boomplay lite", "boom play lite": return .boomplayLite
+        case "audiomack", "audio mack": return .audiomack
+        case "facebook", "fb": return .facebook
+        case "messenger", "facebook messenger": return .messenger
+        case "snapchat", "snap chat", "snap": return .snapchat
+        case "gmail", "g mail", "google mail": return .gmail
+        case "chrome", "google chrome": return .chrome
+        case "netflix": return .netflix
+        case "google maps", "google map": return .googleMaps
+        case "m-pesa", "mpesa", "m pesa", "em pesa": return .mpesa
+        case "airtel", "my airtel", "airtel money": return .airtel
+        case "uber": return .uber
+        case "bolt": return .bolt
+        case "capcut", "cap cut": return .capcut
+        case "truecaller", "true caller": return .truecaller
+        case "threads": return .threads
+        case "linkedin", "linked in": return .linkedin
+        case "zoom": return .zoom
+        case "google": return .google
+        case "shazam": return .shazam
+        case "chatgpt", "chat gpt", "chat g p t": return .chatgpt
         default: return nil
         }
     }

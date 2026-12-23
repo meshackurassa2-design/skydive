@@ -415,9 +415,18 @@ enum BrainInference {
     - Open an app by name: {"action":"open","app":"Settings"}
     - Go to Home Screen: {"action":"home"}
     - Scroll list: {"action":"scroll","dir":"down"} or {"action":"scroll","dir":"up"}
+    - Go back one screen: {"action":"back"}
     - Answer a question or report blocker (<=60 chars): {"action":"reply","text":"short answer"}
     - Task already complete on screen: {"action":"done"}
-    Never purchase, delete data, or send sensitive credentials.
+    How to work:
+    - If the needed app is not open, use "open" first (e.g. Boomplay, YouTube, WhatsApp, Spotify).
+    - To find a song, video, person or product inside an app: tap its Search field or magnifier, "type" the query, then tap the best matching result.
+    - After typing in a search box, tap the matching result or use "enter".
+    - To play media, tap the song/video title or its play button.
+    - Look at the previous steps: never repeat the same tap twice in a row; try a different element or scroll.
+    - Prefer tap_id with a listed element over raw coordinates.
+    - When the goal is visibly achieved (chat open, song playing, page shown), answer {"action":"done"}.
+    Never purchase, delete data, send money, or send sensitive credentials.
     """
 
     static func parseDecision(_ raw: String, elements: [ScreenElement]) -> PlannedStep? {
