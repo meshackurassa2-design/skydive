@@ -35,7 +35,6 @@ private final class LlamaBox: @unchecked Sendable {
         llama_backend_init()
         var mparams = llama_model_default_params()
         mparams.n_gpu_layers = 0
-        mparams.use_mmap = true
         let loadedModel: OpaquePointer? = llama_model_load_from_file(path, mparams)
         guard let loadedModel else {
             throw LocalLlamaError.loadFailed
