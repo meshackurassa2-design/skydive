@@ -35,7 +35,7 @@ enum GlideReconnectError: Error {
         guard initialized else { throw GlideReconnectError.network }
         startDiscovery()
         let saved = UserDefaults.standard.string(forKey:"glide.lastPhone")
-        for _ in 0..<60 where devices.isEmpty {
+        for _ in 0..<110 where devices.isEmpty {
             try await Task.sleep(for:.milliseconds(40))
         }
         try Task.checkCancellation()
@@ -58,8 +58,9 @@ enum GlideReconnectError: Error {
     }
 
     func waitForPhone(_ selected: DeviceSummary) async throws {
-        let deadline = ContinuousClock.now.advanced(by:.seconds(25))
+        let deadline = ContinuousClock.now.advanced(by:.seconds(28))
         var requested = false
+        var attempts = 0
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             if requested && readyToStream {
@@ -71,8 +72,24 @@ enum GlideReconnectError: Error {
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
                 connect(to:target)
                 requested = true
+                attempts += 1
             }
-            if requested && !connecting && !hasSession { break }
+            if requested && !connecting && !hasSession {
+                // Stop immediately on non-retryable setup/DDI errors; otherwise retry after tunnel warm-up.
+                switch lastFailure {
+                case .developerImageUnavailable, .developerImageIncompatible,
+                     .developerModeDisabled, .localNetworkDenied,
+                     .needsPairing, .corruptPairingRecord, .peerAuthenticationFailed:
+                    break
+                default:
+                    if attempts < 3 && ContinuousClock.now < deadline {
+                        requested = false
+                        try await Task.sleep(for:.milliseconds(650))
+                        continue
+                    }
+                }
+                break
+            }
             if requested && readyToStream { continue }
             try await Task.sleep(for:.milliseconds(40))
         }

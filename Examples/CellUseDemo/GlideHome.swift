@@ -45,7 +45,7 @@ struct GlideHome: View {
     private let ink = Color(red:0.09,green:0.16,blue:0.26)
     private let blue = Color(red:0.14,green:0.35,blue:0.88)
     private var title: String {
-        if reconnect != nil { return "Getting readyâ€¦" }
+        if reconnect != nil { return "Getting ready…" }
         if live.connected {
             if let issue = live.issue { return issue.title }
             if live.paused { return "Paused" }
@@ -58,10 +58,10 @@ struct GlideHome: View {
                 case .progress: return "Working"
                 }
             }
-            return live.audioReady ? "Listening" : "Connectingâ€¦"
+            return live.audioReady ? "Listening" : "Connecting…"
         }
-        if live.active { return "Connectingâ€¦" }
-        if account.busy { return account.code.isEmpty ? "Connectingâ€¦" : "Approve sign-in" }
+        if live.active { return "Connecting…" }
+        if account.busy { return account.code.isEmpty ? "Connecting…" : "Approve sign-in" }
         if needsChatGPTLogin { return "Talk to your iPhone" }
         return canStart ? "Ready to dive?" : "Connect this iPhone"
     }
@@ -96,7 +96,7 @@ struct GlideHome: View {
               !share, !inbox.presented, page == nil else { return }
         if settings {
             settings = false
-            problem = "Settings closed. Tap Start session when youâ€™re ready."
+            problem = "Settings closed. Tap Start session when you’re ready."
             return
         }
         account.restoreIfNeeded()
@@ -133,17 +133,23 @@ struct GlideHome: View {
                 guard !Task.isCancelled else { return }
                 switch error as? GlideReconnectError {
                 case .pairing, .choose: setup = true
-                case .tunnel: problem = "Skydive couldnâ€™t start its local VPN. Check for another active VPN and try again."
-                case .network: problem = "Check Wi-Fi and Skydiveâ€™s Local Network permission, then try again."
+                case .tunnel: problem = "Skydive couldn’t start its local VPN. Check for another active VPN and try again."
+                case .network: problem = "Check Wi-Fi and Skydive’s Local Network permission, then try again."
                 case .portrait: problem = "Hold your iPhone upright and tap Start again."
                 case .busy: problem = "Phone control is busy. Try again in a moment."
                 default:
                     switch model.lastFailure {
+                    case .developerImageUnavailable, .developerImageIncompatible:
+                        problem = "Your iPhone restarted, so Developer control reset. Plug your iPhone into your PC once to re-mount Developer support, then tap Start."
+                    case .localNetworkDenied:
+                        problem = "Turn on Local Network for Skydive in iPhone Settings, then tap Start again."
+                    case .deviceBusy:
+                        problem = "Previous session is still closing. Wait 2 seconds and tap Start again."
                     case .needsPairing, .corruptPairingRecord, .peerAuthenticationFailed:
-                        problem = "Skydive couldnâ€™t verify your pairing. Open Settings, then Phone control to pair again."
+                        problem = "Skydive couldn’t verify your pairing. Open Settings, then Phone control to pair again."
                     case .developerModeDisabled: problem = "Turn on Developer Mode in Settings under Privacy & Security."
                     case .deviceLocked: problem = "Unlock this iPhone and try again."
-                    default: problem = "Skydive couldnâ€™t reach this iPhone. Check Wi-Fi and tap Start to retry."
+                    default: problem = "Skydive couldn’t reach this iPhone. Check Wi-Fi and tap Start to retry."
                     }
                 }
             }
@@ -252,7 +258,7 @@ struct GlideHome: View {
                         .font(.subheadline).padding(.top,16)
                 }
                 if live.streaming {
-                    Label(engine.mode == .offline ? "On-device voice control active" : "Active Â· \(engine.mode.shortBadge)",
+                    Label(engine.mode == .offline ? "On-device voice control active" : "Active · \(engine.mode.shortBadge)",
                           systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
                 } else if !live.active && reconnect == nil {
@@ -324,7 +330,7 @@ struct GlideHome: View {
             }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text("Sign in to connect your ChatGPT account. Your session is saved securely in this iPhoneâ€™s Keychain until you sign out.")
+            Text("Sign in to connect your ChatGPT account. Your session is saved securely in this iPhone’s Keychain until you sign out.")
         }
         .alert("Start live voice control?",isPresented:$share) {
             Button("Start listening") { shareConsent = true; startSession() }
@@ -361,13 +367,13 @@ private struct SkydiveSettings: View {
 
     private func runPhoneCheck() async {
         defer { checkingPhone = false }
-        screenCheck = "Checking screen captureâ€¦"
+        screenCheck = "Checking screen capture…"
         do {
             try await model.restorePhone()
             try Task.checkCancellation()
             screenCheck = "Screen capture is working."
         } catch {
-            screenCheck = "Couldnâ€™t connect. Check Phone control and try again."
+            screenCheck = "Couldn’t connect. Check Phone control and try again."
         }
         if !model.closing && (model.hasSession || model.connecting) { await model.stop() }
     }
@@ -399,7 +405,7 @@ private struct SkydiveSettings: View {
                         } else if offlineStore.isDownloading {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text("Downloading Qwen2.5-0.5Bâ€¦")
+                                    Text("Downloading Qwen2.5-0.5B…")
                                     Spacer()
                                     Text(String(format: "%.0f / %.0f MB", offlineStore.downloadedMB, offlineStore.totalMB))
                                         .font(.caption.monospacedDigit())
@@ -498,7 +504,7 @@ private struct SkydiveSettings: View {
                 } footer: {
                     switch engine.mode {
                     case .offline:
-                        Text("Works 100% offline with zero limits. Direct commands (â€œOpen Spotifyâ€, â€œTap Generalâ€, â€œScroll downâ€, â€œType helloâ€) work immediately; download the 468 MB Qwen Brain once for flexible multi-step goals.")
+                        Text("Works 100% offline with zero limits. Direct commands (“Open Spotify”, “Tap General”, “Scroll down”, “Type hello”) work immediately; download the 468 MB Qwen Brain once for flexible multi-step goals.")
                     case .groq:
                         Text("Runs open-source Llama 4 Scout Vision + on-device speech in under 1 second using a free Groq key.")
                     case .grok:
@@ -524,7 +530,7 @@ private struct SkydiveSettings: View {
                                 Text("3. Search for Start Skydive and select it.")
                             }
                             Section("No Action Button? Use Back Tap") {
-                                Text("1. Open iPhone Settings â†’ Accessibility â†’ Touch â†’ Back Tap.")
+                                Text("1. Open iPhone Settings → Accessibility → Touch → Back Tap.")
                                 Text("2. Choose Double Tap (or Triple Tap).")
                                 Text("3. Scroll to Shortcuts and select Start Skydive.")
                                 Text("Now tap the back of your iPhone twice to start Skydive.")
@@ -551,14 +557,14 @@ private struct SkydiveSettings: View {
                             LabeledContent("Voice", value: ReplySpeaker.selectedVoice?.name ?? "Default")
                         }
                     }
-                    Toggle("Always require â€œSkydiveâ€ first",isOn:$requireWakeWord)
+                    Toggle("Always require “Skydive” first",isOn:$requireWakeWord)
                     Toggle("Open apps directly",isOn:Binding(get:{ !launchDisabled },set:{ launchDisabled = !$0 }))
                     if !launchDisabled { Toggle("Use my alarm shortcut",isOn:$alarmRoutine) }
                 } footer: {
                     if requireWakeWord {
-                        Text("Start every command with â€œSkydiveâ€, e.g. â€œSkydive, open WhatsAppâ€. Other speech is ignored.")
+                        Text("Start every command with “Skydive”, e.g. “Skydive, open WhatsApp”. Other speech is ignored.")
                     } else if alarmRoutine && !launchDisabled {
-                        Text("Say â€œRun my alarm shortcutâ€ to run your saved Skydive Alarms shortcut once per session. Only enable this if you trust its actions.")
+                        Text("Say “Run my alarm shortcut” to run your saved Skydive Alarms shortcut once per session. Only enable this if you trust its actions.")
                     } else if !launchDisabled {
                         Text("48 built-in and popular apps (WhatsApp, Boomplay, M-Pesa, YouTube, Instagram, TikTok, Facebook, Spotify, Settings and more) open directly. Other apps open through Search.")
                     }
@@ -589,8 +595,8 @@ private struct SkydiveSettings: View {
                     }
                 }
                 Section {
-                    let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "â€”"
-                    let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "â€”"
+                    let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
+                    let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
                     LabeledContent("Skydive",value:"\(version) (build \(build))")
                 } footer: {
                     Text("Created by Dapaz and Company")
@@ -614,7 +620,7 @@ private struct SkydiveSettings: View {
                     catch { logoutError = true }
                 }
             }
-            .alert("Couldnâ€™t sign out",isPresented:$logoutError) {
+            .alert("Couldn’t sign out",isPresented:$logoutError) {
                 Button("OK",role:.cancel) {}
             } message: { Text("Unlock your iPhone and try again.") }
         }
@@ -634,7 +640,7 @@ private struct RunDetails: View {
 
     private func label(_ index: Int) -> String {
         let stamp = history[index].startedAt?.formatted(date:.abbreviated,time:.standard) ?? "Earlier run"
-        return index == 0 ? "Latest Â· " + stamp : stamp
+        return index == 0 ? "Latest · " + stamp : stamp
     }
     @Environment(\.dismiss) private var dismiss
     @State private var failed = false
@@ -689,7 +695,7 @@ private struct RunDetails: View {
                                 let label = change.seconds == 604800 ? "Weekly" : "\(change.seconds/3600) hour"
                                 LabeledContent(label,value:change.points == 0 ? "No visible change" : String(format:"%.2f%% used",change.points))
                             }
-                        } else if measuring && selected == 0 { Text("Checking account changeâ€¦").foregroundStyle(.secondary) }
+                        } else if measuring && selected == 0 { Text("Checking account change…").foregroundStyle(.secondary) }
                         else { Text("No comparable usage readings yet.").foregroundStyle(.secondary) }
                     } header: { Text("Estimated usage") }
                     footer: { Text("Based on account changes during the run. Other sessions, rounding and delayed updates can affect this estimate.") }
@@ -754,7 +760,7 @@ private struct RunDetails: View {
                         LabeledContent("Average frame age",value:"\(run.meanFrameAgeMs) ms")
                         LabeledContent("Control stalls",value:String(run.stalls))
                     }
-                    Section("Timeline Â· newest first") {
+                    Section("Timeline · newest first") {
                         if run.omitted > 0 { Text("\(run.omitted) earlier events omitted") }
                         ForEach(run.actions.indices.reversed(),id:\.self) { i in
                             let action = run.actions[i]
@@ -768,7 +774,7 @@ private struct RunDetails: View {
                                     do { try diagnostics.delete(); dismiss() } catch { failed = true }
                                 }
                             }
-                        if failed { Text("Couldnâ€™t delete the report.") }
+                        if failed { Text("Couldn’t delete the report.") }
                     } footer: {
                         Text("The last 20 runs stay on this iPhone. Reports contain timing and action categories, never screenshots, audio, typed text or replies.")
                     }
@@ -803,10 +809,10 @@ private struct RunEventRow: View {
                 Text(String(format:"%.2f s",Double(action.atMs)/1000)).monospacedDigit()
             }
             if action.notice == nil {
-                Text("\(action.result.rawValue) Â· \(action.durationMs) ms")
+                Text("\(action.result.rawValue) · \(action.durationMs) ms")
                 if let link = action.link { Text(link.label) }
                 if let pickup = action.pickupMs, let service = action.serviceMs {
-                    Text("Pickup \(pickup) ms Â· App service \(service) ms")
+                    Text("Pickup \(pickup) ms · App service \(service) ms")
                 }
                 if let ms = action.screenMs { Text("Screen updated in \(ms) ms") }
                 if action.timedOut == true { Text("Screen update timed out").foregroundStyle(.orange) }
