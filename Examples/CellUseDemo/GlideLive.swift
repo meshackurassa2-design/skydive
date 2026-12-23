@@ -872,60 +872,95 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         return false
     }
 
-    /// Opens WhatsApp, finds the contact through WhatsApp search and opens the chat.
+    /// Opens WhatsApp (or WA Business), finds the contact through search and opens the chat.
     private func runWhatsAppMessage(_ intent: MessageIntent, model: ProbeModel) async throws {
-        _ = try await executeLocalStep(.openKnownApp(.whatsapp), model: model)
-        try await Task.sleep(for: .milliseconds(900), clock: .continuous)
+        let app: QuickLaunch = intent.business ? .waBusiness : .whatsapp
+        publishReply("Opening \(app.displayName)…", kind: .progress)
+        _ = try await executeLocalStep(.openKnownApp(app), model: model)
+        try await Task.sleep(for: .milliseconds(1100), clock: .continuous)
 
         guard var frame = await waitForFreshLocalFrame(model, after: lastAction) else {
-            publishReply("WhatsApp didn’t open.", kind: .help)
+            publishReply("\(app.displayName) didn’t open.", kind: .help)
             return
         }
         var els = await ScreenOCRScanner.scan(frame.image)
 
         // If a chat is already open, go back to the chat list via the Chats tab or Back.
         if !els.contains(where: { $0.y < 0.45 && $0.text.lowercased().contains("search") }) {
-            if let tab = els.last(where: { $0.y > 0.85 && $0.text.lowercased() == "chats" }) {
+            if let tab = els.last(where: { $0.y > 0.82 && $0.text.lowercased().contains("chat") }) {
                 try await deliverLocalAction(.tap(x: tab.x, y: tab.y), model: model)
             } else {
                 _ = try await executeLocalStep(.goBack, model: model)
             }
-            try await Task.sleep(for: .milliseconds(700), clock: .continuous)
+            try await Task.sleep(for: .milliseconds(750), clock: .continuous)
             if let f = await waitForFreshLocalFrame(model, after: lastAction) {
                 frame = f
                 els = await ScreenOCRScanner.scan(frame.image)
             }
         }
 
-        guard let search = els.first(where: { $0.y < 0.45 && $0.text.lowercased().contains("search") }) else {
-            publishReply("I couldn’t find WhatsApp’s search bar.", kind: .help)
-            return
+        // Tap the search bar right of center so we never hit the Meta AI circle on the left.
+        if let search = els.first(where: { $0.y < 0.48 && $0.text.lowercased().contains("search") }) {
+            try await deliverLocalAction(.tap(x: max(0.50, search.x), y: search.y), model: model)
+        } else {
+            // Pull down slightly on the chat list to reveal the Search bar and retry once.
+            try await deliverLocalAction(.swipe(fromX: 0.5, fromY: 0.30, toX: 0.5, toY: 0.58, duration: 0.25), model: model)
+            try await Task.sleep(for: .milliseconds(550), clock: .continuous)
+            if let f2 = await waitForFreshLocalFrame(model, after: lastAction) {
+                let e2 = await ScreenOCRScanner.scan(f2.image)
+                if let s2 = e2.first(where: { $0.y < 0.48 && $0.text.lowercased().contains("search") }) {
+                    try await deliverLocalAction(.tap(x: max(0.50, s2.x), y: s2.y), model: model)
+                } else {
+                    publishReply("I couldn’t find \(app.displayName)’s search bar.", kind: .help)
+                    return
+                }
+            } else {
+                publishReply("I couldn’t find \(app.displayName)’s search bar.", kind: .help)
+                return
+            }
         }
-        try await deliverLocalAction(.tap(x: search.x, y: search.y), model: model)
-        try await Task.sleep(for: .milliseconds(800), clock: .continuous)
+
+        publishReply("Searching \(intent.name)…", kind: .progress)
+        try await Task.sleep(for: .milliseconds(850), clock: .continuous)
         _ = try await executeLocalStep(.typeText(intent.name), model: model)
         let typedAt = Date()
-        try await Task.sleep(for: .milliseconds(1300), clock: .continuous)
+        try await Task.sleep(for: .milliseconds(1500), clock: .continuous)
 
         guard let results = await waitForFreshLocalFrame(model, after: typedAt) else {
-            publishReply("WhatsApp search didn’t load.", kind: .help)
+            publishReply("\(app.displayName) search didn’t load.", kind: .help)
             return
         }
         let found = await ScreenOCRScanner.scan(results.image)
         let target = intent.name.lowercased()
-        let headers: Set<String> = ["chats", "contacts", "messages", "other contacts", "meta ai", "cancel", "search"]
-        // The search field itself shows the typed name near the top; skip anything at/above it.
-        let fieldY = found.filter { $0.text.lowercased() == target }.map(\.y).min() ?? 0.12
-        let matches = found.filter {
+        let firstToken = target.split(separator: " ").first.map(String.init) ?? target
+        let headers: Set<String> = ["chats", "contacts", "messages", "other contacts", "meta ai", "cancel", "search", "ask meta ai", "frequently contacted"]
+
+        // Skip the top search input bar itself and any Meta AI suggestion rows.
+        let searchBoxY = found.filter {
             let t = $0.text.lowercased()
-            return $0.y > fieldY + 0.03 && $0.y < 0.88 && t.contains(target) && !headers.contains(t)
+            return $0.y < 0.16 && (t == target || t.contains("search") || t.contains("ask meta"))
+        }.map(\.y).max() ?? 0.11
+
+        let candidates = found.filter { el in
+            let t = el.text.lowercased()
+            guard el.y > searchBoxY + 0.025 && el.y < 0.88 else { return false }
+            guard !headers.contains(t), !t.contains("meta ai"), !t.contains("ask meta") else { return false }
+            guard t != "cancel" else { return false }
+            return true
         }
-        let exact = matches.first { $0.text.lowercased() == target }
-        guard let hit = exact ?? matches.sorted(by: { $0.y < $1.y }).first else {
-            publishReply("I couldn’t find \(intent.name) in WhatsApp.", kind: .help)
+
+        let hit = candidates.first(where: { $0.text.lowercased() == target })
+            ?? candidates.filter({ $0.text.lowercased().hasPrefix(target) }).sorted(by: { $0.y < $1.y }).first
+            ?? candidates.filter({ $0.text.lowercased().contains(target) }).sorted(by: { $0.y < $1.y }).first
+            ?? candidates.filter({ firstToken.count >= 3 && $0.text.lowercased().hasPrefix(firstToken) }).sorted(by: { $0.y < $1.y }).first
+            ?? candidates.filter({ firstToken.count >= 4 && $0.text.lowercased().contains(firstToken) }).sorted(by: { $0.y < $1.y }).first
+
+        guard let hit else {
+            publishReply("I couldn’t find \(intent.name) in \(app.displayName).", kind: .help)
             return
         }
         let contactName = hit.text
+        publishReply("Opening \(contactName)…", kind: .progress)
         try await deliverLocalAction(.tap(x: hit.x, y: hit.y), model: model)
         try await Task.sleep(for: .milliseconds(1100), clock: .continuous)
 
@@ -939,12 +974,123 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     /// Types the message into the open chat and asks for confirmation before sending.
     private func composeWhatsApp(_ text: String, to name: String, model: ProbeModel) async throws {
-        // Message box sits at the bottom of the chat when the keyboard is closed.
-        try await deliverLocalAction(.tap(x: 0.45, y: 0.935), model: model)
-        try await Task.sleep(for: .milliseconds(700), clock: .continuous)
+        var boxX = 0.45
+        var boxY = 0.915
+        if let frame = await waitForFreshLocalFrame(model) {
+            let els = await ScreenOCRScanner.scan(frame.image)
+            if let field = els.last(where: { $0.y > 0.80 && ($0.text.lowercased().contains("message") || $0.text.lowercased().contains("type")) }) {
+                boxX = field.x
+                boxY = field.y
+            }
+        }
+        try await deliverLocalAction(.tap(x: boxX, y: boxY), model: model)
+        try await Task.sleep(for: .milliseconds(750), clock: .continuous)
         _ = try await executeLocalStep(.typeText(text), model: model)
         pendingSend = (name, text, Date())
         publishReply("Ready for \(name): “\(String(text.prefix(80)))”. Say “send” to send it, or “cancel”.", kind: .reply)
+    }
+
+    /// Opens an app (if requested), searches for `query`, and taps the top matching result to open/play it.
+    private func runSearchAndOpen(_ intent: SearchPlayIntent, model: ProbeModel) async throws {
+        if let appName = intent.appName {
+            publishReply("Opening \(appName)…", kind: .progress)
+            if let known = QuickLaunch.matchAppName(appName) {
+                _ = try await executeLocalStep(.openKnownApp(known), model: model)
+            } else {
+                _ = try await executeLocalStep(.openSpotlightApp(appName), model: model)
+            }
+            try await Task.sleep(for: .milliseconds(1200), clock: .continuous)
+        }
+
+        publishReply("Searching \(intent.query)…", kind: .progress)
+        var frame = await waitForFreshLocalFrame(model, after: lastAction)
+        var els = frame != nil ? await ScreenOCRScanner.scan(frame!.image) : []
+
+        // Try to locate the app's search bar, search tab, or search button via OCR.
+        let searchTriggers = ["search", "find", "artists, songs", "what do you want", "discover", "ask "]
+        if let bar = els.first(where: { el in
+            let t = el.text.lowercased()
+            return searchTriggers.contains(where: { t.contains($0) }) && el.y > 0.05 && el.y < 0.96
+        }) {
+            try await deliverLocalAction(.tap(x: max(0.45, bar.x), y: bar.y), model: model)
+            try await Task.sleep(for: .milliseconds(750), clock: .continuous)
+            // If we tapped a bottom Search tab (like Spotify/Boomplay), tap the search bar at the top next.
+            if bar.y > 0.80, let f2 = await waitForFreshLocalFrame(model, after: lastAction) {
+                let e2 = await ScreenOCRScanner.scan(f2.image)
+                if let topBar = e2.first(where: { el in
+                    let t = el.text.lowercased()
+                    return el.y < 0.25 && (t.contains("search") || t.contains("artist") || t.contains("song") || t.contains("find") || t.contains("what do"))
+                }) {
+                    try await deliverLocalAction(.tap(x: max(0.45, topBar.x), y: topBar.y), model: model)
+                    try await Task.sleep(for: .milliseconds(650), clock: .continuous)
+                }
+            }
+        } else if let appName = intent.appName?.lowercased(), appName.contains("youtube") {
+            // YouTube top-right magnifying glass icon
+            try await deliverLocalAction(.tap(x: 0.79, y: 0.085), model: model)
+            try await Task.sleep(for: .milliseconds(750), clock: .continuous)
+        } else if let appName = intent.appName?.lowercased(),
+                  appName.contains("boomplay") || appName.contains("spotify") || appName.contains("audiomack") || appName.contains("music") {
+            // Music apps commonly place Search on the bottom tab bar or top-right icon.
+            try await deliverLocalAction(.tap(x: 0.42, y: 0.93), model: model)
+            try await Task.sleep(for: .milliseconds(750), clock: .continuous)
+            try await deliverLocalAction(.tap(x: 0.45, y: 0.11), model: model)
+            try await Task.sleep(for: .milliseconds(650), clock: .continuous)
+        }
+
+        _ = try await executeLocalStep(.typeText(intent.query), model: model)
+        try await Task.sleep(for: .milliseconds(450), clock: .continuous)
+        _ = try await executeLocalStep(.pressEnter, model: model)
+        let searchedAt = Date()
+        try await Task.sleep(for: .milliseconds(1600), clock: .continuous)
+
+        // Read the results screen and tap the top matching result to open/play it.
+        guard let resultFrame = await waitForFreshLocalFrame(model, after: searchedAt) else {
+            publishReply("Searched for \(intent.query).", kind: .done)
+            return
+        }
+        frame = resultFrame
+        els = await ScreenOCRScanner.scan(resultFrame.image)
+        let q = intent.query.lowercased()
+        let firstWord = q.split(separator: " ").first.map(String.init) ?? q
+        let skip: Set<String> = ["all", "songs", "song", "albums", "artists", "videos", "playlists", "top", "search", "cancel", "home", "library", "explore", "filter", "recent", "history"]
+
+        let resultCandidates = els.filter { el in
+            let t = el.text.lowercased()
+            guard el.y > 0.19 && el.y < 0.86 else { return false }
+            guard !skip.contains(t), t.count >= 2 else { return false }
+            return true
+        }
+
+        if let best = resultCandidates.first(where: { $0.text.lowercased().contains(q) })
+            ?? resultCandidates.first(where: { firstWord.count >= 3 && $0.text.lowercased().contains(firstWord) }) {
+            publishReply("Opening \(best.text)…", kind: .progress)
+            try await deliverLocalAction(.tap(x: best.x, y: best.y), model: model)
+            try await Task.sleep(for: .milliseconds(700), clock: .continuous)
+            publishReply(intent.isPlay ? "Playing \(best.text)." : "Opened \(best.text).", kind: .done)
+            return
+        }
+
+        // Fall back to the AI Vision brain if OCR didn't see an obvious match.
+        let cfg = SkydiveEngineConfig.shared
+        if cfg.mode != .offline {
+            let (nextStep, isDone) = try await BrainInference.decideNextStep(
+                goal: intent.isPlay ? "Tap the best matching song or video for \(intent.query) to play it" : "Tap the best matching result for \(intent.query) to open it",
+                history: ["searched(\(intent.query))"],
+                cgImage: resultFrame.image,
+                elements: els,
+                mode: cfg.mode,
+                baseURL: cfg.activeBaseURL,
+                modelName: cfg.activeModelName,
+                apiKey: cfg.activeAPIKey,
+                localModelPath: nil
+            )
+            if !isDone, let nextStep {
+                _ = try await executeLocalStep(nextStep, model: model)
+                return
+            }
+        }
+        publishReply("Searched \(intent.query), couldn’t pick a result.", kind: .help)
     }
 
     /// The send arrow sits at the right end of the row that contains the typed text.
@@ -974,6 +1120,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 if try await self.handlePendingMessage(spoken, model: model) { return }
                 if let intent = MessageIntent.parse(spoken) {
                     try await self.runWhatsAppMessage(intent, model: model)
+                    return
+                }
+                if let playIntent = SearchPlayIntent.parse(spoken) {
+                    try await self.runSearchAndOpen(playIntent, model: model)
                     return
                 }
                 if let directSteps = FastPathPlanner.parseDirectSteps(spoken) {

@@ -566,7 +566,7 @@ private struct SkydiveSettings: View {
                     } else if alarmRoutine && !launchDisabled {
                         Text("Say “Run my alarm shortcut” to run your saved Skydive Alarms shortcut once per session. Only enable this if you trust its actions.")
                     } else if !launchDisabled {
-                        Text("48 built-in and popular apps (WhatsApp, Boomplay, M-Pesa, YouTube, Instagram, TikTok, Facebook, Spotify, Settings and more) open directly. Other apps open through Search.")
+                        Text("108 apps (every app on your iPhone, including WhatsApp, WA Business, Boomplay, M-Pesa, SimBanking, YouTube, Instagram, TikTok, Bongo Streaming and more) open instantly. Other apps open through Search.")
                     }
                 }
                 ReplyPreferences()

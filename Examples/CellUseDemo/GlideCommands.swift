@@ -246,6 +246,26 @@ enum QuickLaunch: String, CaseIterable, Sendable {
     case capcut = "app_capcut", truecaller = "app_truecaller", threads = "app_threads"
     case linkedin = "app_linkedin", zoom = "app_zoom", google = "app_google"
     case shazam = "app_shazam", chatgpt = "app_chatgpt", boomplayLite = "app_boomplaylite"
+    case waBusiness = "app_wabusiness", zenoMusic = "app_zenomusic", ytStudio = "app_ytstudio"
+    case watch = "app_watch", wallet = "app_wallet", voiceMemos = "app_voicememos", tv = "app_tv"
+    case translate = "app_translate", tips = "app_tips", testFlight = "app_testflight"
+    case suno = "app_suno", subwaySurf = "app_subwaysurf", stocks = "app_stocks"
+    case somaUlipo = "app_somaulipo", snippe = "app_snippe", smashFest = "app_smashfest"
+    case simBanking = "app_simbanking", selcomPesa = "app_selcompesa", revenueCat = "app_revenuecat"
+    case remote = "app_remote", rednote = "app_rednote", preview = "app_preview"
+    case podcasts = "app_podcasts", playConsole = "app_playconsole", pinterest = "app_pinterest"
+    case passwords = "app_passwords", notebook = "app_notebook", news = "app_news"
+    case muse = "app_muse", mozartAI = "app_mozartai", measure = "app_measure"
+    case magnifier = "app_magnifier", likee = "app_likee", kumo = "app_kumo"
+    case journal = "app_journal", itunesStore = "app_itunesstore", inShot = "app_inshot"
+    case homeApp = "app_homeapp", health = "app_health", googlePhotos = "app_googlephotos"
+    case gemini = "app_gemini", games = "app_games", freeform = "app_freeform"
+    case flow = "app_flow", fitness = "app_fitness", findMy = "app_findmy"
+    case faceTime = "app_facetime", expoGo = "app_expogo", dseKiganjani = "app_dsekiganjani"
+    case dreamina = "app_dreamina", demus = "app_demus", ascConnect = "app_ascconnect"
+    case compass = "app_compass", books = "app_books", bongoStreaming = "app_bongostreaming"
+    case blackHole = "app_blackhole", authenticator = "app_authenticator", apolloMusic = "app_apollomusic"
+    case aliExpress = "app_aliexpress", adsManager = "app_adsmanager"
 
     var pairedTarget: UInt32? {
         switch self {
@@ -297,6 +317,66 @@ enum QuickLaunch: String, CaseIterable, Sendable {
         case .shazam: 46
         case .chatgpt: 47
         case .boomplayLite: 48
+        case .waBusiness: 49
+        case .zenoMusic: 50
+        case .ytStudio: 51
+        case .watch: 52
+        case .wallet: 53
+        case .voiceMemos: 54
+        case .tv: 55
+        case .translate: 56
+        case .tips: 57
+        case .testFlight: 58
+        case .suno: 59
+        case .subwaySurf: 60
+        case .stocks: 61
+        case .somaUlipo: 62
+        case .snippe: 63
+        case .smashFest: 64
+        case .simBanking: 65
+        case .selcomPesa: 66
+        case .revenueCat: 67
+        case .remote: 68
+        case .rednote: 69
+        case .preview: 70
+        case .podcasts: 71
+        case .playConsole: 72
+        case .pinterest: 73
+        case .passwords: 74
+        case .notebook: 75
+        case .news: 76
+        case .muse: 77
+        case .mozartAI: 78
+        case .measure: 79
+        case .magnifier: 80
+        case .likee: 81
+        case .kumo: 82
+        case .journal: 83
+        case .itunesStore: 84
+        case .inShot: 85
+        case .homeApp: 86
+        case .health: 87
+        case .googlePhotos: 88
+        case .gemini: 89
+        case .games: 90
+        case .freeform: 91
+        case .flow: 92
+        case .fitness: 93
+        case .findMy: 94
+        case .faceTime: 95
+        case .expoGo: 96
+        case .dseKiganjani: 97
+        case .dreamina: 98
+        case .demus: 99
+        case .ascConnect: 100
+        case .compass: 101
+        case .books: 102
+        case .bongoStreaming: 103
+        case .blackHole: 104
+        case .authenticator: 105
+        case .apolloMusic: 106
+        case .aliExpress: 107
+        case .adsManager: 108
         case .routine: nil
         }
     }
@@ -351,6 +431,66 @@ enum QuickLaunch: String, CaseIterable, Sendable {
         case .shazam: "Shazam"
         case .chatgpt: "ChatGPT"
         case .boomplayLite: "Boomplay Lite"
+        case .waBusiness: "WA Business"
+        case .zenoMusic: "ZenoMusic"
+        case .ytStudio: "YT Studio"
+        case .watch: "Watch"
+        case .wallet: "Wallet"
+        case .voiceMemos: "Voice Memos"
+        case .tv: "TV"
+        case .translate: "Translate"
+        case .tips: "Tips"
+        case .testFlight: "TestFlight"
+        case .suno: "Suno"
+        case .subwaySurf: "Subway Surf"
+        case .stocks: "Stocks"
+        case .somaUlipo: "Soma ulipo"
+        case .snippe: "snippe"
+        case .smashFest: "Smash Fest"
+        case .simBanking: "SimBanking"
+        case .selcomPesa: "Selcom Pesa"
+        case .revenueCat: "RevenueCat"
+        case .remote: "Remote"
+        case .rednote: "rednote"
+        case .preview: "Preview"
+        case .podcasts: "Podcasts"
+        case .playConsole: "Play Console"
+        case .pinterest: "Pinterest"
+        case .passwords: "Passwords"
+        case .notebook: "Notebook"
+        case .news: "News"
+        case .muse: "Muse"
+        case .mozartAI: "Mozart AI"
+        case .measure: "Measure"
+        case .magnifier: "Magnifier"
+        case .likee: "Likee"
+        case .kumo: "Kumo"
+        case .journal: "Journal"
+        case .itunesStore: "iTunes Store"
+        case .inShot: "InShot"
+        case .homeApp: "Home"
+        case .health: "Health"
+        case .googlePhotos: "Google Photos"
+        case .gemini: "Gemini"
+        case .games: "Games"
+        case .freeform: "Freeform"
+        case .flow: "Flow"
+        case .fitness: "Fitness"
+        case .findMy: "Find My"
+        case .faceTime: "FaceTime"
+        case .expoGo: "Expo Go"
+        case .dseKiganjani: "DSE Kiganjani"
+        case .dreamina: "Dreamina AI"
+        case .demus: "Demus"
+        case .ascConnect: "Connect"
+        case .compass: "Compass"
+        case .books: "Books"
+        case .bongoStreaming: "Bongo Streaming"
+        case .blackHole: "BlackHole"
+        case .authenticator: "Authenticator"
+        case .apolloMusic: "Apollo Music"
+        case .aliExpress: "AliExpress"
+        case .adsManager: "Ads Manager"
         case .routine: "Skydive Alarms"
         }
     }
@@ -410,6 +550,66 @@ enum QuickLaunch: String, CaseIterable, Sendable {
         case "google": return .google
         case "shazam": return .shazam
         case "chatgpt", "chat gpt", "chat g p t": return .chatgpt
+        case "wa business", "whatsapp business", "whats app business", "business whatsapp": return .waBusiness
+        case "zenomusic", "zeno music", "zeno": return .zenoMusic
+        case "yt studio", "youtube studio", "you tube studio": return .ytStudio
+        case "watch": return .watch
+        case "wallet": return .wallet
+        case "voice memos", "voice memo", "recorder", "voice recorder": return .voiceMemos
+        case "tv", "apple tv": return .tv
+        case "translate", "translator": return .translate
+        case "tips": return .tips
+        case "testflight", "test flight": return .testFlight
+        case "suno", "suno ai": return .suno
+        case "subway surf", "subway surfers", "subway": return .subwaySurf
+        case "stocks", "stock": return .stocks
+        case "soma ulipo", "soma": return .somaUlipo
+        case "snippe", "snipe": return .snippe
+        case "smash fest": return .smashFest
+        case "simbanking", "sim banking", "crdb", "crdb bank": return .simBanking
+        case "selcom pesa", "selcom": return .selcomPesa
+        case "revenuecat", "revenue cat": return .revenueCat
+        case "remote": return .remote
+        case "rednote", "red note": return .rednote
+        case "preview": return .preview
+        case "podcasts", "podcast": return .podcasts
+        case "play console", "google play console": return .playConsole
+        case "pinterest": return .pinterest
+        case "passwords", "password": return .passwords
+        case "notebook", "notebook lm", "notebooklm": return .notebook
+        case "news": return .news
+        case "muse": return .muse
+        case "mozart ai", "mozart": return .mozartAI
+        case "measure": return .measure
+        case "magnifier": return .magnifier
+        case "likee": return .likee
+        case "kumo": return .kumo
+        case "journal": return .journal
+        case "itunes store", "itunes": return .itunesStore
+        case "inshot", "in shot": return .inShot
+        case "home app", "apple home": return .homeApp
+        case "health": return .health
+        case "google photos", "google photo": return .googlePhotos
+        case "gemini": return .gemini
+        case "games", "apple games": return .games
+        case "freeform": return .freeform
+        case "flow": return .flow
+        case "fitness": return .fitness
+        case "find my", "findmy", "find my iphone": return .findMy
+        case "facetime", "face time": return .faceTime
+        case "expo go", "expo": return .expoGo
+        case "dse kiganjani", "dse", "kiganjani": return .dseKiganjani
+        case "dreamina ai", "dreamina": return .dreamina
+        case "demus": return .demus
+        case "connect", "app store connect": return .ascConnect
+        case "compass": return .compass
+        case "books", "apple books": return .books
+        case "bongo streaming", "bongo": return .bongoStreaming
+        case "blackhole", "black hole": return .blackHole
+        case "authenticator", "google authenticator": return .authenticator
+        case "apollo music", "apollo": return .apolloMusic
+        case "aliexpress", "ali express": return .aliExpress
+        case "ads manager", "meta ads", "facebook ads": return .adsManager
         default: return nil
         }
     }
